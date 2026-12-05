@@ -2,12 +2,178 @@
 <html lang="zh-TW">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>白銀期貨 AI 預測</title>
-<meta http-equiv="refresh" content="0; url=https://silver-ai.streamlit.app/">
-<link rel="canonical" href="https://silver-ai.streamlit.app/">
-<script>location.replace('https://silver-ai.streamlit.app/');</script>
+<meta name="description" content="白銀期貨（COMEX SI=F）多因子深度學習預測：訓練、AI 搜尋、回測與未來走勢預測。">
+<meta name="theme-color" content="#0B1014">
+<meta name="color-scheme" content="dark">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="白銀 AI">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<style>
+  :root {
+    --bg: #0B1014; --card: #141C22; --edge: #22303A; --text: #E3EAEF; --muted: #8A9AA6; --accent: #9CC3DA;
+    --top: env(safe-area-inset-top, 0px); --bottom: env(safe-area-inset-bottom, 0px);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif; }
+  body { padding-top: var(--top); overflow: hidden; }
+  #app { position: fixed; left: 0; right: 0; bottom: 0; top: var(--top); width: 100%; height: calc(100% - var(--top));
+    border: 0; display: block; background: var(--bg); }
+
+  /* 啟動畫面：等 Streamlit 載入（閒置後第一次開啟要喚醒伺服器，可能要 30–60 秒） */
+  .screen { position: fixed; inset: var(--top) 0 0 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 14px; padding: 24px 16px calc(24px + var(--bottom)); text-align: center;
+    background: var(--bg); transition: opacity .35s ease; z-index: 2; }
+  .screen[hidden] { display: none; }
+  .screen.fade { opacity: 0; pointer-events: none; }
+  .logo { width: 84px; height: 84px; border-radius: 20px; box-shadow: 0 6px 24px rgba(0,0,0,.45); }
+  h1 { font-size: 1.25rem; margin: 6px 0 0; font-weight: 700; letter-spacing: .02em; }
+  .sub { color: var(--muted); font-size: .92rem; line-height: 1.6; max-width: 34em; margin: 0; }
+  .spin { width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--edge); border-top-color: var(--accent);
+    animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  .btn { appearance: none; border: 1px solid var(--edge); background: var(--card); color: var(--text); border-radius: 10px;
+    padding: 10px 18px; font: inherit; font-size: .95rem; cursor: pointer; text-decoration: none; }
+  .btn.primary { background: var(--accent); color: #0B1014; border-color: var(--accent); font-weight: 600; }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* 安裝提示（只在瀏覽器裡、尚未安裝時出現） */
+  #install { position: fixed; left: 12px; right: 12px; bottom: calc(12px + var(--bottom)); z-index: 3;
+    display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px;
+    background: rgba(20,28,34,.97); border: 1px solid var(--edge); box-shadow: 0 8px 28px rgba(0,0,0,.5);
+    max-width: 520px; margin: 0 auto; font-size: .9rem; line-height: 1.5; }
+  #install[hidden] { display: none; }
+  #install img { width: 40px; height: 40px; border-radius: 10px; flex: none; }
+  #install .txt { flex: 1; min-width: 0; }
+  #install b { display: block; font-size: .95rem; }
+  #install .x { appearance: none; background: none; border: 0; color: var(--muted); font-size: 1.3rem; line-height: 1;
+    padding: 6px; cursor: pointer; flex: none; }
+  .share { display: inline-block; width: 1em; height: 1.1em; vertical-align: -0.15em; }
+</style>
 </head>
 <body>
-<p>正在前往 <a href="https://silver-ai.streamlit.app/">https://silver-ai.streamlit.app/</a> …</p>
+
+<iframe id="app" title="白銀期貨 AI 預測" allow="clipboard-write; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+
+<section class="screen" id="loading" aria-live="polite">
+  <img class="logo" src="icons/icon-192.png" alt="">
+  <h1>白銀期貨 AI 預測</h1>
+  <div class="spin" role="progressbar" aria-label="載入中"></div>
+  <p class="sub" id="loading-msg">正在連線…</p>
+  <div class="row" id="slow" hidden>
+    <a class="btn" id="open-direct" target="_blank" rel="noopener">在瀏覽器開啟</a>
+  </div>
+</section>
+
+<section class="screen" id="offline" hidden>
+  <img class="logo" src="icons/icon-192.png" alt="">
+  <h1>目前沒有網路</h1>
+  <p class="sub">模型與行情都在伺服器上計算，需要連上網路才能使用。</p>
+  <div class="row"><button class="btn primary" id="retry">重新連線</button></div>
+</section>
+
+<div id="install" hidden role="dialog" aria-label="安裝 App">
+  <img src="icons/icon-192.png" alt="">
+  <div class="txt"><b>安裝成 App</b><span id="install-how">加到主畫面，之後像 App 一樣全螢幕開啟。</span></div>
+  <button class="btn primary" id="install-btn" hidden>安裝</button>
+  <button class="x" id="install-close" aria-label="關閉">×</button>
+</div>
+
+<noscript><p style="padding:24px">需要啟用 JavaScript。或直接開啟 <a href="https://silver-ai.streamlit.app/" style="color:#9CC3DA">https://silver-ai.streamlit.app/</a></p></noscript>
+
+<script>
+(() => {
+  const APP_URL = "https://silver-ai.streamlit.app/";
+  // embed=true：Streamlit 的內嵌模式（隱藏外框選單）；pwa=1：讓 App 知道自己在安裝版裡
+  const EMBED_URL = APP_URL + "?embed=true&pwa=1";
+  const $ = (id) => document.getElementById(id);
+  const frame = $("app"), loading = $("loading"), offline = $("offline");
+  $("open-direct").href = APP_URL;
+
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch { /* 私密模式等情況，忽略 */ } },
+  };
+
+  let timers = [];
+  function showLoading() {
+    timers.forEach(clearTimeout);
+    loading.hidden = false; loading.classList.remove("fade"); offline.hidden = true;
+    $("loading-msg").textContent = "正在連線…";
+    $("slow").hidden = true;
+    timers = [
+      setTimeout(() => { $("loading-msg").textContent = "伺服器閒置一段時間後會休眠，正在喚醒，第一次開啟約需 30–60 秒…"; }, 6000),
+      setTimeout(() => { $("slow").hidden = false; }, 25000),
+    ];
+  }
+  function hideLoading() {
+    timers.forEach(clearTimeout);
+    loading.classList.add("fade");
+    setTimeout(() => { loading.hidden = true; }, 400);
+  }
+  function load() {
+    if (!navigator.onLine) { loading.hidden = true; offline.hidden = false; return; }
+    showLoading();
+    frame.src = EMBED_URL;
+  }
+
+  frame.addEventListener("load", () => { if (frame.src) hideLoading(); });
+  $("retry").addEventListener("click", load);
+  addEventListener("online", () => { if (!offline.hidden) load(); });
+  addEventListener("offline", () => { if (!frame.src || !loading.hidden) { loading.hidden = true; offline.hidden = false; } });
+  load();
+
+  // ── 離線也能開啟 App 外殼 ──
+  if ("serviceWorker" in navigator) {
+    addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+  }
+
+  // ── 安裝提示 ──
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const dismissed = Number(store.get("install-dismissed") || 0);
+  const recentlyDismissed = Date.now() - dismissed < 14 * 86400e3;
+  const ua = navigator.userAgent;
+  const isIOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isIOSSafari = isIOS && /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+  const banner = $("install");
+  let deferred = null;
+
+  function showBanner() { if (!standalone && !recentlyDismissed) banner.hidden = false; }
+  $("install-close").addEventListener("click", () => { banner.hidden = true; store.set("install-dismissed", String(Date.now())); });
+
+  addEventListener("beforeinstallprompt", (e) => {   // Android Chrome、桌面 Chrome / Edge
+    e.preventDefault(); deferred = e;
+    $("install-btn").hidden = false;
+    $("install-how").textContent = "安裝到主畫面或桌面，之後像 App 一樣全螢幕開啟。";
+    showBanner();
+  });
+  $("install-btn").addEventListener("click", async () => {
+    if (!deferred) return;
+    deferred.prompt();
+    const { outcome } = await deferred.userChoice.catch(() => ({ outcome: "dismissed" }));
+    deferred = null; banner.hidden = true;
+    if (outcome !== "accepted") store.set("install-dismissed", String(Date.now()));
+  });
+  addEventListener("appinstalled", () => { banner.hidden = true; });
+
+  if (isIOSSafari) {                                  // iPhone / iPad 沒有安裝按鈕，只能手動加入
+    $("install-how").innerHTML = '點瀏覽器的 <svg class="share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-label="分享"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>' +
+      '「分享」，再選「加入主畫面」。';
+    setTimeout(showBanner, 4000);
+  } else if (isIOS) {
+    $("install-how").textContent = "請用 Safari 開啟這個網址，再從「分享」選「加入主畫面」。";
+    setTimeout(showBanner, 4000);
+  }
+})();
+</script>
 </body>
 </html>
