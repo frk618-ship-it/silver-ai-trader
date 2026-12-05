@@ -43,7 +43,6 @@ from silver_trader.dataset import build_dataset  # noqa: E402
 from silver_trader.models import load_model  # noqa: E402
 from silver_trader.search import best_trial, run_search  # noqa: E402
 
-PWA_URL = "https://frk618-ship-it.github.io/silver-ai-trader/"   # 可安裝的 App 版（GitHub Pages）
 st.set_page_config(page_title="白銀期貨 AI 預測", page_icon="🥈", layout="wide", initial_sidebar_state="collapsed")
 st.markdown(ui.CSS, unsafe_allow_html=True)
 ss = st.session_state
@@ -680,10 +679,6 @@ with top_r:
     if st.button("🔄 重新讀取資料", width="stretch", help="重新抓取全部歷史與因子（會再次檢查即時報價）"):
         ss.pop("md", None)
         st.rerun()
-    if st.query_params.get("pwa") != "1":           # 已經在安裝版（App）裡就不顯示
-        st.markdown(f'<p class="muted" style="text-align:center;margin:4px 0 0;font-size:.85rem">'
-                    f'<a href="{PWA_URL}" target="_blank" rel="noopener">📱 安裝成手機／桌面 App</a></p>',
-                    unsafe_allow_html=True)
 live_price_bar()
 st.divider()
 flash_box = st.container()          # 位置固定：有沒有訊息都佔同一格，分頁才不會被重設回第一頁
