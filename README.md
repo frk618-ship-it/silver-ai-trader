@@ -16,6 +16,7 @@
 | `python/` | 主程式（Streamlit App、模型、資料來源、測試） |
 | `index.html` | GitHub Pages 首頁：直接導向 https://silver-ai.streamlit.app/ |
 | `sw.js` | 清理用：移除先前「可安裝 App 版」留在瀏覽器裡的快取（App 版已取消） |
+| `.github/workflows/keep-awake.yml` | 每 6 小時用無頭瀏覽器開啟 App，避免 Streamlit Cloud 閒置休眠（睡著就自動喚醒；打不開時 GitHub 會寄信） |
 | `.streamlit/` | Streamlit Cloud 的主題設定 |
 | `.devcontainer/` | GitHub Codespaces／Dev Container 開發環境 |
 
