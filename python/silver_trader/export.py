@@ -2,7 +2,7 @@
 
 流程：從私人備份 repo 還原冠軍模型 → 抓最新行情 → 只預測（不訓練）→ 寫出 JSON。
 
-    python -m silver_trader.export -o silver_ai.json --days 7
+    python -m silver_trader.export -o silver_ai.json --days 5
 
 環境變數（擇一）：
     SILVER_DATA_TOKEN / GITHUB_TOKEN   可讀取備份 repo 的 GitHub token
@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -33,11 +34,19 @@ def _store():
     return storage.GitHubStore(token, repo, os.environ.get("SILVER_DATA_BRANCH") or os.environ.get("DATA_BRANCH"))
 
 
-def build(days: int = 7, top: int = 8, store=None, home: Path | None = None) -> dict:
+def _num(v, nd: int = 1):
+    """四捨五入；NaN 或缺值回傳 None（JSON 不能放 NaN）。"""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return round(v, nd) if math.isfinite(v) else None
+
+
+def build(days: int = 5, top: int = 8, store=None, home: Path | None = None) -> dict:
     """還原冠軍模型並產生預測；回傳可寫成 JSON 的 dict。"""
     from . import agent, config, market, pipeline, storage
     from .config import TrainParams
-    from .models import load_model
 
     store = store or _store()
     tmp = None
@@ -49,17 +58,19 @@ def build(days: int = 7, top: int = 8, store=None, home: Path | None = None) -> 
     try:
         if storage.restore(store) is None:
             raise RuntimeError(f"{store.repo} 還沒有備份：請先在 {APP_URL} 訓練一次")
-        path = pipeline.champion_path() if pipeline.champion_path().exists() else pipeline.best_path()
-        if not path.exists():
-            raise RuntimeError("備份裡沒有模型：請先在 App 訓練一次")
-        _, meta = load_model(path)
+        saved = pipeline.load_saved()     # 與 pipeline.run 相同的挑選順序：冠軍 → 最近一次訓練；壞檔跳過
+        if saved is None:
+            raise RuntimeError("備份裡沒有可讀取的模型：請先在 App 訓練一次")
+        _, meta, label = saved
         mp = TrainParams.from_dict(meta.get("params", {}))
-        champ = agent.champion() or {}
+        is_champion = label == pipeline.CHAMPION_LABEL
+        champ = (agent.champion() or {}) if is_champion else {}
 
         md = market.load_market()
         r = pipeline.run(md, TrainParams(future_days=days, history_years=mp.history_years),
                          config.default_factors(), "predict")
         probs = r.future_probs
+        ch = r.challenger
         infl = sorted(r.influence.items(), key=lambda kv: -abs(kv[1]))[:top]
         q = md.live_quote
         return {
@@ -73,18 +84,27 @@ def build(days: int = 7, top: int = 8, store=None, home: Path | None = None) -> 
                 # direct = 一次直接輸出 T+1…T+H（多日報酬率）；recursive = 逐日遞迴推算
                 "method": "direct" if r.params.pred_target == "multi" else "recursive",
                 "horizon": len(r.future_prices),
-                "holdout_da_h": None if r.challenger.get("holdout_da_h") is None else round(float(r.challenger["holdout_da_h"]), 1),
-                "holdout_n_h": r.challenger.get("holdout_n_h"),
+                # 這次實際載入的模型是否通過晉升裁決（False = 冠軍檔讀不到，改用最近一次訓練的模型）
+                "champion": is_champion,
+                # 以下保留集分數都是「這次載入的模型」在目前資料最後 15% 上的成績。保留集永遠在模型訓練段之後，
+                # 所以是滾動的樣本外分數；直接多日模型另有 T+H 的分數。
+                "holdout_da": _num(ch.get("holdout_da")),
+                "holdout_mape": _num(ch.get("holdout_mape")),
+                "holdout_n": ch.get("holdout_n"),
+                # 保留集中實際上漲的比例（%）；「永遠猜多數方向」的命中率 = max(up, 100 − up)
+                "holdout_up": _num(ch.get("holdout_up")),
+                "holdout_da_h": _num(ch.get("holdout_da_h")),
+                "holdout_n_h": ch.get("holdout_n_h"),
+                "holdout_up_h": _num(ch.get("holdout_up_h")),
                 "algorithm": r.params.algorithm,
                 "pred_target": r.params.pred_target,
                 "pred_target_name": config.PRED_TARGETS.get(r.params.pred_target, r.params.pred_target),
                 "lookback": r.params.lookback,
                 "layers": r.params.layers,
                 "n_factors": sum(r.factors.values()) + 1,
-                "holdout_da": champ.get("holdout_da"),
-                "holdout_mape": champ.get("holdout_mape"),
-                "holdout_n": champ.get("holdout_n"),
                 "trained_at": champ.get("ts"),
+                # 模型用到、但這次資料來源失敗而以補位值代替的因子
+                "placeholder_factors": [config.FACTOR_NAME[k] for k in market.placeholder_factors(md) if r.factors.get(k)],
             },
             "base_date": md.frame.index[-1].date().isoformat(),
             "base_price": round(float(r.last_close), 4),
@@ -109,7 +129,7 @@ def build(days: int = 7, top: int = 8, store=None, home: Path | None = None) -> 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="匯出白銀冠軍模型的未來預測（JSON）")
     ap.add_argument("-o", "--output", default="silver_ai.json", help="輸出檔（- 代表標準輸出）")
-    ap.add_argument("--days", type=int, default=7, help="預測幾個交易日（預設 7）")
+    ap.add_argument("--days", type=int, default=5, help="預測幾個交易日（預設 5；直接多日模型固定輸出訓練時的天數）")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     try:

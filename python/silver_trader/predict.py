@@ -158,7 +158,9 @@ def score_holdout(model: SilverModel, ds: Dataset, start: int) -> dict:
     actual = ds.denorm_price(sub.y)
     out = {"holdout_da": direction_accuracy(actual, sub.prev_prices, preds, probs, model.pred_target),
            "holdout_mape": mape(actual, preds) if model.pred_target != "direction" else float("nan"),
-           "holdout_n": int(len(sub.X))}
+           "holdout_n": int(len(sub.X)),
+           # 保留集裡實際上漲（含持平）的比例：「永遠猜多數方向」的基準 = max(up, 100 − up)
+           "holdout_up": float(np.mean(actual >= sub.prev_prices) * 100) if len(sub.X) else float("nan")}
     if model.pred_target == "multi" and model.horizon > 1:
         # T+H 的方向命中率（只算 T+H 已經有實際價格的樣本）
         H = model.horizon
@@ -169,5 +171,6 @@ def score_holdout(model: SilverModel, ds: Dataset, start: int) -> dict:
             pred_r = model.predict(sub.X[ok])[:, -1] * sd[-1] + mu[-1]
             out["holdout_da_h"] = float(np.mean((pred_r >= 0) == (raw[ok, -1] >= 0)) * 100)
             out["holdout_n_h"] = int(ok.sum())
+            out["holdout_up_h"] = float(np.mean(raw[ok, -1] >= 0) * 100)
             out["horizon"] = H
     return out

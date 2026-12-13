@@ -61,10 +61,12 @@ Python 版在伺服器上抓資料，**沒有瀏覽器 CORS 的限制**，不需
 
 ## 📤 匯出預測給其他系統
 
-`python -m silver_trader.export -o silver_ai.json --days 7` 的流程：
+`python -m silver_trader.export -o silver_ai.json --days 5` 的流程：
 1. 從備份 repo 還原冠軍模型。
 2. 抓最新行情，只預測、不訓練。
-3. 寫出 JSON：逐日預測價、模型資訊、冠軍保留集命中率、影響最大的因子。
+3. 寫出 JSON：逐日預測價、模型資訊、保留集命中率與「猜多數方向」的基準、補位的因子、影響最大的因子。
+   保留集分數是這次載入的模型在目前資料最後 15% 上重新計算的（永遠在訓練段之後，屬於樣本外）；冠軍檔讀不到而改用最近一次訓練的模型時，`model.champion` 為 `false`。
+   已存模型的因子名稱或順序與目前程式不符時直接失敗，請重新訓練。
 
 需要環境變數 `SILVER_DATA_TOKEN` 與 `SILVER_DATA_REPO`（也接受 `GITHUB_TOKEN` 與 `DATA_REPO`）。
 

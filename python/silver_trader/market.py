@@ -232,6 +232,31 @@ def load_market(progress: Callable[[str, str], None] | None = None) -> MarketDat
     return md
 
 
+# 每個資料來源（狀態表的名稱）影響哪些因子；來源以固定值或中性值補位時，這些因子不是真實資料
+_SYMBOL_FACTORS = {
+    "SLV": ["slvPrices", "slvVolume", "slvVolumeRoc", "silverInventory"],
+    "GC=F": ["goldPrices", "goldSilverRatio"],
+    "CL=F": ["oilPrices"],
+    "DX-Y.NYB": ["dxyPrices"],
+    "^VIX": ["vixPrices", "vixRoc"],
+    "^TNX": ["tnxPrices"],
+    "HG=F": ["copperPrices"],
+}
+SOURCE_FACTORS = {config.SYMBOLS[s]: keys for s, keys in _SYMBOL_FACTORS.items()} | {
+    "COT 籌碼": ["cotNetPosition"],
+    "TIPS 實質利率": ["tipsYield"],
+    "Fear & Greed": ["fearGreed"],
+    "StockTwits 情緒": ["socialSentiment"],
+    "Google Trends": ["gtrend"],
+}
+
+
+def placeholder_factors(md: MarketData) -> list[str]:
+    """這次以補位值代替真實資料的因子 key（依因子清單順序）。"""
+    fake = {k for st in md.status if not st.real for k in SOURCE_FACTORS.get(st.name, [])}
+    return [k for k in config.FACTOR_KEYS if k in fake]
+
+
 def refresh_quote(md: MarketData) -> MarketData:
     """只更新即時報價（主畫面定時刷新用）。失敗時保留原報價並丟出例外。"""
     q = sources.fetch_live_quote()

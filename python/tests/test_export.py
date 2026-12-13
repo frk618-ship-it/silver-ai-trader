@@ -12,12 +12,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fakes  # noqa: E402
 from silver_trader import config, export, market, pipeline, storage  # noqa: E402
 from silver_trader.config import TrainParams  # noqa: E402
+from silver_trader.models import load_model, save_model  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("SILVER_TRADER_HOME", str(tmp_path / "app"))
     return tmp_path
+
+
+def _tree(root: Path) -> dict:
+    """目錄裡每個檔案的 (大小, 修改時間)，用來確認沒有被改動。"""
+    return {str(f.relative_to(root)): (f.stat().st_size, f.stat().st_mtime_ns)
+            for f in sorted(root.rglob("*")) if f.is_file()}
+
+
+def _train_and_backup(monkeypatch, **params):
+    gh = fakes.FakeGitHub().install(monkeypatch)
+    fakes.install(monkeypatch)
+    md = market.load_market()
+    pipeline.run(md, TrainParams(epochs=4, **params), config.default_factors(), "train_new")
+    storage.backup(storage.GitHubStore("tok", gh.repo), "訓練完成")
+    return gh
 
 
 def test_export_uses_backed_up_champion(monkeypatch, tmp_path):
@@ -31,11 +47,15 @@ def test_export_uses_backed_up_champion(monkeypatch, tmp_path):
     monkeypatch.setenv("SILVER_DATA_TOKEN", "tok")
     monkeypatch.setenv("SILVER_DATA_REPO", gh.repo)
     out_file = tmp_path / "out" / "silver_ai.json"
-    assert export.main(["-o", str(out_file), "--days", "7"]) == 0
+    app = tmp_path / "app"
+    before = _tree(app)
+    assert before and export.main(["-o", str(out_file), "--days", "7"]) == 0
     out = json.loads(out_file.read_text(encoding="utf-8"))
     assert out["schema"] == 1 and out["symbol"] == "SI=F"
     assert out["model"]["source"] == "冠軍模型" and out["model"]["algorithm"] == "BiGRU"
+    assert out["model"]["champion"] is True and out["model"]["trained_at"]
     assert out["model"]["pred_target"] == "dual" and out["model"]["holdout_da"] is not None
+    assert out["model"]["holdout_n"] >= 20 and 0 <= out["model"]["holdout_up"] <= 100
     assert len(out["path"]) == 7
     days = [date.fromisoformat(r["date"]) for r in out["path"]]
     assert all(d.weekday() < 5 for d in days) and days == sorted(days)
@@ -43,8 +63,8 @@ def test_export_uses_backed_up_champion(monkeypatch, tmp_path):
     assert out["base_price"] > 0 and out["live_quote"]["price"] > 0
     assert 0 < len(out["drivers"]) <= 8
     assert out["model"]["method"] == "recursive" and out["drivers_horizon"] == 1
-    # 匯出不可改動 App 自己的資料目錄
-    assert not (tmp_path / "out" / "models").exists()
+    # 匯出不可改動 App 自己的資料目錄（模型、紀錄都在暫存目錄裡處理）
+    assert _tree(app) == before
 
 
 def test_export_multi_model(monkeypatch, tmp_path):
@@ -57,7 +77,62 @@ def test_export_multi_model(monkeypatch, tmp_path):
     m = out["model"]
     assert m["method"] == "direct" and m["horizon"] == 5 and len(out["path"]) == 5
     assert m["holdout_da_h"] is not None and out["drivers_horizon"] == 5
+    assert m["holdout_n_h"] > 0 and 0 <= m["holdout_up_h"] <= 100
     assert all(r["p_up"] is None for r in out["path"])
+    json.dumps(out, allow_nan=False)      # 不能有 NaN（metal_alert 用標準 JSON 讀取）
+
+
+# metal_alert/silver_ai.py（claude repo）讀取的欄位；改名或移除會讓貴金屬預警頁改回統計模型
+CONSUMER_FIELDS = {"schema", "symbol", "source", "app_url", "generated_at", "base_date", "base_price", "path",
+                   "drivers", "drivers_horizon"}
+CONSUMER_MODEL_FIELDS = {"source", "method", "horizon", "champion", "algorithm", "pred_target", "pred_target_name",
+                         "lookback", "n_factors", "trained_at", "holdout_da", "holdout_n", "holdout_up",
+                         "holdout_da_h", "holdout_n_h", "holdout_up_h", "placeholder_factors"}
+
+
+@pytest.mark.parametrize("target", ["multi", "logreturn"])
+def test_export_keeps_the_fields_metal_alert_reads(monkeypatch, tmp_path, target):
+    gh = _train_and_backup(monkeypatch, seed=3, pred_target=target, future_days=5)
+    out = export.build(store=storage.GitHubStore("tok", gh.repo), home=tmp_path / "exp")
+    assert CONSUMER_FIELDS <= out.keys() and CONSUMER_MODEL_FIELDS <= out["model"].keys()
+    assert out["schema"] == 1 and out["symbol"] == "SI=F"
+    assert all({"date", "price"} <= r.keys() for r in out["path"]) and len(out["path"]) == 5
+    assert out["model"]["method"] == ("direct" if target == "multi" else "recursive")
+
+
+def test_export_falls_back_to_latest_model_when_champion_is_unreadable(monkeypatch, tmp_path):
+    gh = fakes.FakeGitHub().install(monkeypatch)
+    fakes.install(monkeypatch)
+    md = market.load_market()
+    pipeline.run(md, TrainParams(epochs=4, seed=4, pred_target="multi"), config.default_factors(), "train_new")
+    pipeline.champion_path().write_bytes(b"not a model")
+    storage.backup(storage.GitHubStore("tok", gh.repo), "冠軍檔損壞")
+    out = export.build(store=storage.GitHubStore("tok", gh.repo), home=tmp_path / "exp")
+    m = out["model"]
+    assert m["champion"] is False and m["source"] == "最近一次訓練的最佳模型"
+    # 分數描述的是這次實際載入的模型，而不是資料庫裡的冠軍紀錄
+    assert m["trained_at"] is None and m["holdout_da_h"] is not None and len(out["path"]) == 5
+
+
+def test_export_lists_placeholder_factors(monkeypatch, tmp_path):
+    gh = _train_and_backup(monkeypatch, seed=5, pred_target="multi")
+    fakes.install(monkeypatch, aux_ok=False)          # 匯出時輔助資料來源全部失敗
+    out = export.build(store=storage.GitHubStore("tok", gh.repo), home=tmp_path / "exp")
+    ph = out["model"]["placeholder_factors"]
+    assert config.FACTOR_NAME["gtrend"] in ph and config.FACTOR_NAME["cotNetPosition"] in ph
+    assert config.FACTOR_NAME["goldPrices"] not in ph
+
+
+def test_predict_refuses_a_model_with_reordered_factors(monkeypatch):
+    fakes.install(monkeypatch)
+    md = market.load_market()
+    pipeline.run(md, TrainParams(epochs=2, seed=6, pred_target="multi"), config.default_factors(), "train_new")
+    m, meta = load_model(pipeline.champion_path())
+    keys = meta["feature_keys"]
+    meta["feature_keys"] = [keys[0], keys[2], keys[1], *keys[3:]]       # 數量相同、順序不同
+    save_model(m, pipeline.champion_path(), meta)
+    with pytest.raises(RuntimeError, match="名稱或順序"):
+        pipeline.run(md, TrainParams(future_days=5), config.default_factors(), "predict")
 
 
 def test_export_fails_clearly_without_backup(monkeypatch, tmp_path, capsys):

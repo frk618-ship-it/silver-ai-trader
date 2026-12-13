@@ -121,6 +121,25 @@ def _try_load(path, p: TrainParams | None, ds: Dataset) -> tuple[SilverModel | N
     return m, meta
 
 
+def load_saved() -> tuple[SilverModel, dict, str] | None:
+    """只預測時要用的已存模型：依序冠軍、最近一次訓練的最佳模型；讀不了的檔案跳過。
+
+    回傳 (模型, meta, 標籤)；標籤 "冠軍模型" 代表通過晉升裁決的模型。
+    """
+    for path, label in ((champion_path(), CHAMPION_LABEL), (best_path(), "最近一次訓練的最佳模型")):
+        if not path.exists():
+            continue
+        try:
+            m, meta = load_model(path)
+        except Exception:  # noqa: BLE001
+            continue
+        return m, meta, label
+    return None
+
+
+CHAMPION_LABEL = "冠軍模型"
+
+
 def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "train_new",
         on_epoch: Callable[[int, float, TrainResult], None] | None = None,
         on_status: Callable[[str], None] | None = None,
@@ -139,19 +158,13 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
     preloaded = None
     if mode == "predict":
         # 只預測：沿用模型當初訓練時的 lookback 與因子，資料集才對得上
-        for path, label in ((champion_path(), "冠軍模型"), (best_path(), "最近一次訓練的最佳模型")):
-            if not path.exists():
-                continue
-            try:
-                m, meta = load_model(path)
-            except Exception:  # noqa: BLE001
-                continue
-            mp_ = TrainParams.from_dict({**p.to_dict(), **meta.get("params", {})})
-            mp_.future_days, mp_.history_years = p.future_days, p.history_years
-            preloaded, model_source = (m, meta, mp_), label
-            break
-        if preloaded is None:
+        saved = load_saved()
+        if saved is None:
             raise RuntimeError("還沒有已存的模型，請先訓練。")
+        m, meta, model_source = saved
+        mp_ = TrainParams.from_dict({**p.to_dict(), **meta.get("params", {})})
+        mp_.future_days, mp_.history_years = p.future_days, p.history_years
+        preloaded = (m, meta, mp_)
         model, meta, p = preloaded
         factors = {**config.default_factors(), **meta.get("factors", {})}
         say(f"使用{model_source}（{p.algorithm}，{config.PRED_TARGETS.get(p.pred_target, p.pred_target)}，lookback {p.lookback}）")
@@ -163,6 +176,9 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
     if mode == "predict":
         if model.config["n_feat"] != ds.n_features:
             raise RuntimeError("已存模型的特徵數與目前資料不符，請重新訓練。")
+        # 只比數量不夠：因子改名或換順序時數量相同，模型會吃到錯位的欄位
+        if meta.get("feature_keys") and list(meta["feature_keys"]) != ds.feature_keys:
+            raise RuntimeError("已存模型的因子名稱或順序與目前資料不符，請重新訓練。")
     else:
         if p.validation_mode == "kfold":
             say(f"時序前推交叉驗證（{p.k_folds} 折）…")
