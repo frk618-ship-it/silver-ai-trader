@@ -39,7 +39,7 @@ _drop_stale_modules()
 from silver_trader import __version__, agent, config, market, pipeline, storage, ui  # noqa: E402
 from silver_trader.backtest import run_backtest  # noqa: E402
 from silver_trader.config import BacktestConfig, SearchConfig, TrainParams  # noqa: E402
-from silver_trader.dataset import build_dataset  # noqa: E402
+from silver_trader.dataset import build_dataset, scalers_from_meta  # noqa: E402
 from silver_trader.models import load_model  # noqa: E402
 from silver_trader.search import best_trial, run_search  # noqa: E402
 
@@ -495,7 +495,7 @@ def tab_backtest():
     m, meta = load_model(path)
     mp = TrainParams.from_dict(meta.get("params", {}))
     factors = {**config.default_factors(), **meta.get("factors", {})}
-    ds = build_dataset(ss.md.recent(mp.history_years).frame, mp.lookback, factors)
+    ds = build_dataset(ss.md.recent(mp.history_years).frame, mp.lookback, factors, scalers=scalers_from_meta(meta))
     try:
         bt = run_backtest(m, ds, BacktestConfig(ratio, cap, lev, pos, fee, slip, thr, short))
     except Exception as e:  # noqa: BLE001

@@ -43,10 +43,29 @@ def _num(v, nd: int = 1):
     return round(v, nd) if math.isfinite(v) else None
 
 
+def _out_of_range(md, scalers, factors: dict, config, tol: float = 0.0) -> list[str]:
+    """最新一天超出訓練時正規化範圍的因子名稱（沒有存範圍時回傳空清單）。"""
+    if not scalers:
+        return []
+    last = md.frame.iloc[-1]
+    keys = ["price"] + [k for k in config.OPTIONAL_FACTOR_KEYS if factors.get(k)]
+    out = []
+    for k in keys:
+        s = scalers.get(k)
+        if s is None:
+            continue
+        v = float(last[k])
+        span = (s.max - s.min) * tol
+        if v < s.min - span or v > s.max + span:
+            out.append(config.FACTOR_NAME.get(k, k))
+    return out
+
+
 def build(days: int = 5, top: int = 8, store=None, home: Path | None = None) -> dict:
     """還原冠軍模型並產生預測；回傳可寫成 JSON 的 dict。"""
     from . import agent, config, market, pipeline, storage
     from .config import TrainParams
+    from .dataset import scalers_from_meta
 
     store = store or _store()
     tmp = None
@@ -64,6 +83,7 @@ def build(days: int = 5, top: int = 8, store=None, home: Path | None = None) -> 
         _, meta, label = saved
         mp = TrainParams.from_dict(meta.get("params", {}))
         is_champion = label == pipeline.CHAMPION_LABEL
+        frozen = scalers_from_meta(meta)
         champ = (agent.champion() or {}) if is_champion else {}
 
         md = market.load_market()
@@ -103,6 +123,10 @@ def build(days: int = 5, top: int = 8, store=None, home: Path | None = None) -> 
                 "layers": r.params.layers,
                 "n_factors": sum(r.factors.values()) + 1,
                 "trained_at": champ.get("ts"),
+                # frozen = 用模型訓練時存下的正規化範圍；refit = 舊模型沒存，用目前資料重新計算（會隨資料漂移）
+                "scaling": "frozen" if frozen else "refit",
+                # 最新一天的值超出訓練時範圍的因子：模型沒看過這種輸入，預測要打折扣
+                "out_of_range_factors": _out_of_range(md, frozen, r.factors, config),
                 # 模型用到、但這次資料來源失敗而以補位值代替的因子
                 "placeholder_factors": [config.FACTOR_NAME[k] for k in market.placeholder_factors(md) if r.factors.get(k)],
             },

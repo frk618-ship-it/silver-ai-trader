@@ -87,7 +87,8 @@ CONSUMER_FIELDS = {"schema", "symbol", "source", "app_url", "generated_at", "bas
                    "drivers", "drivers_horizon"}
 CONSUMER_MODEL_FIELDS = {"source", "method", "horizon", "champion", "algorithm", "pred_target", "pred_target_name",
                          "lookback", "n_factors", "trained_at", "holdout_da", "holdout_n", "holdout_up",
-                         "holdout_da_h", "holdout_n_h", "holdout_up_h", "placeholder_factors"}
+                         "holdout_da_h", "holdout_n_h", "holdout_up_h", "placeholder_factors", "scaling",
+                         "out_of_range_factors"}
 
 
 @pytest.mark.parametrize("target", ["multi", "logreturn"])
@@ -142,3 +143,50 @@ def test_export_fails_clearly_without_backup(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("SILVER_DATA_REPO", gh.repo)
     assert export.main(["-o", str(tmp_path / "x.json")]) == 1
     assert "還沒有備份" in capsys.readouterr().err
+
+
+def test_training_saves_scaling_fitted_on_training_rows_only(monkeypatch):
+    from silver_trader.dataset import build_dataset, split_holdout
+    fakes.install(monkeypatch)
+    md = market.load_market()
+    p = TrainParams(epochs=2, seed=7, pred_target="multi")
+    pipeline.run(md, p, config.default_factors(), "train_new")
+    _, meta = load_model(pipeline.champion_path())
+    lo, hi = meta["scalers"]["price"]
+    frame = md.recent(p.history_years).frame
+    ds = build_dataset(frame, p.lookback, config.default_factors())
+    train_end, hold = split_holdout(len(ds.X))
+    assert hold > 0
+    train_prices = frame["price"].to_numpy()[: ds.target_idx[train_end - 1] + 1]
+    assert (lo, hi) == (pytest.approx(train_prices.min()), pytest.approx(train_prices.max()))
+    assert set(meta["scalers"]) == set(meta["feature_keys"])
+
+
+def test_export_reuses_saved_scaling_and_flags_new_highs(monkeypatch, tmp_path):
+    gh = _train_and_backup(monkeypatch, seed=8, pred_target="multi")
+    real = market.load_market
+
+    def surged():
+        md = real()
+        md.frame.loc[md.frame.index[-3:], "price"] *= 1.8       # 白銀創新高，超出訓練時的範圍
+        return md
+    monkeypatch.setattr(market, "load_market", surged)
+    out = export.build(store=storage.GitHubStore("tok", gh.repo), home=tmp_path / "exp")
+    assert out["model"]["scaling"] == "frozen"
+    assert config.FACTOR_NAME["price"] in out["model"]["out_of_range_factors"]
+    json.dumps(out, allow_nan=False)
+
+
+def test_old_models_without_saved_scaling_still_predict(monkeypatch, tmp_path):
+    gh = fakes.FakeGitHub().install(monkeypatch)
+    fakes.install(monkeypatch)
+    md = market.load_market()
+    pipeline.run(md, TrainParams(epochs=2, seed=9, pred_target="multi"), config.default_factors(), "train_new")
+    for path in (pipeline.champion_path(), pipeline.best_path()):
+        m, meta = load_model(path)
+        meta.pop("scalers")
+        save_model(m, path, meta)
+    storage.backup(storage.GitHubStore("tok", gh.repo), "舊模型")
+    out = export.build(store=storage.GitHubStore("tok", gh.repo), home=tmp_path / "exp")
+    assert out["model"]["scaling"] == "refit" and out["model"]["out_of_range_factors"] == []
+    assert len(out["path"]) == 5

@@ -12,7 +12,7 @@ import pandas as pd
 
 from . import agent, config
 from .config import TrainParams
-from .dataset import Dataset, build_dataset, split_holdout
+from .dataset import Dataset, active_keys, build_dataset, build_for_training, scalers_from_meta, scalers_to_meta, split_holdout
 from .market import MarketData
 from .models import SilverModel, load_model, save_model
 from .predict import direction_accuracy, factor_influence, forecast, mape, model_prices, score_holdout
@@ -169,8 +169,19 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
         factors = {**config.default_factors(), **meta.get("factors", {})}
         say(f"使用{model_source}（{p.algorithm}，{config.PRED_TARGETS.get(p.pred_target, p.pred_target)}，lookback {p.lookback}）")
 
-    ds = build_dataset(data.frame, p.lookback, factors)
-    train_end, hold = split_holdout(len(ds.X))
+    frozen = None
+    if mode == "predict":
+        # 用模型訓練時存下的正規化範圍；舊模型沒存，只能用目前資料重新計算（尺度會隨資料漂移）
+        frozen = scalers_from_meta(meta)
+        if meta.get("feature_keys") and list(meta["feature_keys"]) != active_keys(factors):
+            raise RuntimeError("已存模型的因子名稱或順序與目前資料不符，請重新訓練。")
+        ds = build_dataset(data.frame, p.lookback, factors, scalers=frozen)
+        train_end, hold = split_holdout(len(ds.X))
+        if frozen is None:
+            say("⚠️ 這個模型沒有存訓練時的正規化範圍，改用目前資料計算；重新訓練後就會固定")
+    else:
+        # 正規化範圍只用訓練段計算，並隨模型存檔
+        ds, train_end, hold = build_for_training(data.frame, p.lookback, factors)
     say(f"資料集：{len(ds.X)} 個樣本、{ds.n_features} 個特徵；保留集最後 {hold} 筆不參與訓練")
 
     if mode == "predict":
@@ -198,6 +209,7 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
             f"（{train_res.epochs_per_sec:.1f} epochs/s），最佳 loss {train_res.best_loss:.6f}"
             + ("，早停" if train_res.stopped_early else "") + ("，使用者中止" if train_res.stopped_by_user else ""))
         save_model(model, best_path(), {"params": p.to_dict(), "factors": factors, "feature_keys": ds.feature_keys,
+                                        "scalers": scalers_to_meta(ds.scalers),
                                         "best_loss": train_res.best_loss})
 
     # ── 預測與指標 ──
@@ -217,16 +229,20 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
     promoted, verdict = False, ""
     if mode != "predict":
         if champ_meta and hold:
-            cm, _ = _try_load(champion_path(), None, ds)
+            cm, cmeta = _try_load(champion_path(), None, ds)
             if cm is not None and cm.pred_target == p.pred_target:
-                champ_score = score_holdout(cm, ds, train_end)
+                # 冠軍用它自己訓練時的正規化範圍看同一段資料（樣本與保留集位置都相同，只有尺度不同）
+                cs = scalers_from_meta(cmeta)
+                cds = build_dataset(data.frame, p.lookback, factors, scalers=cs) if cs else ds
+                champ_score = score_holdout(cm, cds, train_end)
             else:
                 say("現任冠軍的輸入形狀或預測目標不同，無法在同一保留集比較，視為無冠軍")
         promoted, verdict = agent.should_promote(champ_score, challenger)
         say(("🏆 晉升為新冠軍：" if promoted else "🛡️ 維持現任冠軍：") + verdict)
         if promoted:
             save_model(model, champion_path(), {"params": p.to_dict(), "factors": factors,
-                                                "feature_keys": ds.feature_keys})
+                                                "feature_keys": ds.feature_keys,
+                                                "scalers": scalers_to_meta(ds.scalers)})
         agent.register_model({"algorithm": p.algorithm, "pred_target": p.pred_target, "lookback": p.lookback,
                               "layers": p.layers, "epochs": train_res.epochs_run if train_res else 0,
                               **challenger, "in_sample_da": da, "in_sample_mape": mp, "reason": verdict,

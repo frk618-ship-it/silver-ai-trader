@@ -50,7 +50,8 @@ class Dataset:
         return self.price_scaler.unscale(v)
 
     def norm_price(self, v):
-        return np.clip(self.price_scaler.scale(v), 0, 1)
+        # 不截斷：沿用訓練時的範圍時，新價格可能超出 0–1，要和輸入特徵用同一個尺度
+        return self.price_scaler.scale(v)
 
     def multi_targets(self, horizon: int, stats: tuple | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """直接多日目標：每個樣本從「前一日收盤」到 T+1…T+H 的累積對數報酬率（各欄標準化）。
@@ -95,16 +96,42 @@ def active_keys(selected: dict[str, bool]) -> list[str]:
     return ["price"] + [k for k in config.OPTIONAL_FACTOR_KEYS if selected.get(k, False)]
 
 
+def scalers_to_meta(scalers: dict[str, Scaler]) -> dict[str, list[float]]:
+    """正規化範圍 → 可存進模型 meta 的形式（{因子: [min, max]}）。"""
+    return {k: [float(s.min), float(s.max)] for k, s in scalers.items()}
+
+
+def scalers_from_meta(meta: dict | None) -> dict[str, Scaler] | None:
+    """模型 meta 裡存的正規化範圍；舊模型沒有存時回傳 None。"""
+    d = (meta or {}).get("scalers")
+    if not d:
+        return None
+    return {k: Scaler(float(v[0]), float(v[1])) for k, v in d.items()}
+
+
 def build_dataset(frame: pd.DataFrame, lookback: int, selected: dict[str, bool],
-                  max_samples: int | None = None) -> Dataset:
+                  max_samples: int | None = None, scalers: dict[str, Scaler] | None = None,
+                  fit_rows: int | None = None) -> Dataset:
+    """建立時間窗資料集。
+
+    正規化範圍（每個因子的 min/max）：
+    · 傳入 ``scalers``：直接沿用（預測時用模型訓練時存下的範圍；新資料可能超出 0–1，不截斷）。
+    · 否則用 ``frame`` 前 ``fit_rows`` 列計算（訓練時只用訓練段，保留集與未來資料不影響尺度）；
+      ``fit_rows`` 為 None 時用整段資料。
+    """
     keys = active_keys(selected)
-    scalers = {}
-    cols = []
-    for k in keys:
-        v = frame[k].to_numpy(dtype=float)
-        s = Scaler(float(np.min(v)), float(np.max(v)))
-        scalers[k] = s
-        cols.append(s.scale(v))
+    if scalers is not None:
+        missing = [k for k in keys if k not in scalers]
+        if missing:
+            raise ValueError(f"已存的正規化範圍缺少因子：{', '.join(missing)}")
+        scalers = {k: scalers[k] for k in keys}
+    else:
+        n_fit = len(frame) if fit_rows is None else max(1, min(int(fit_rows), len(frame)))
+        scalers = {}
+        for k in keys:
+            v = frame[k].to_numpy(dtype=float)[:n_fit]
+            scalers[k] = Scaler(float(np.min(v)), float(np.max(v)))
+    cols = [scalers[k].scale(frame[k].to_numpy(dtype=float)) for k in keys]
     M = np.stack(cols, axis=1).astype(np.float32)          # [T, F]
     prices = frame["price"].to_numpy(dtype=float)
     T = len(prices)
@@ -126,6 +153,19 @@ def build_dataset(frame: pd.DataFrame, lookback: int, selected: dict[str, bool],
     X_live = np.ascontiguousarray(M[T - lookback:T])
     return Dataset(X, y, y_dir, ((lr - mu) / sd).astype(np.float32), p_prev.astype(float), tidx, keys,
                    scalers, mu, sd, frame.index, X_live, prices.astype(float))
+
+
+def build_for_training(frame: pd.DataFrame, lookback: int, selected: dict[str, bool],
+                       max_samples: int | None = None, frac: float = 0.15) -> tuple[Dataset, int, int]:
+    """訓練用資料集：正規化範圍只用訓練段（最後一個訓練樣本的目標日為止）計算。
+
+    回傳 (資料集, train_end, hold_len)。保留集的極值不會影響尺度，保留集分數才是真正的樣本外。
+    """
+    ds = build_dataset(frame, lookback, selected, max_samples)
+    train_end, hold = split_holdout(len(ds.X), frac)
+    if hold and train_end > 0:
+        ds = build_dataset(frame, lookback, selected, max_samples, fit_rows=int(ds.target_idx[train_end - 1]) + 1)
+    return ds, train_end, hold
 
 
 def split_holdout(n: int, frac: float = 0.15, min_hold: int = 20) -> tuple[int, int]:
