@@ -166,6 +166,8 @@ def score_holdout(model: SilverModel, ds: Dataset, start: int) -> dict:
         H = model.horizon
         raw, _, _ = sub.multi_targets(H, stats=(np.zeros(H), np.ones(H)))
         ok = ~np.isnan(raw[:, -1])
+        # always present for multi models so promotion judges them on T+H (NaN = no score yet)
+        out.update(holdout_da_h=float("nan"), holdout_n_h=0, holdout_up_h=float("nan"), horizon=H)
         if ok.any():
             mu, sd = _multi_stats(model)
             pred_r = model.predict(sub.X[ok])[:, -1] * sd[-1] + mu[-1]

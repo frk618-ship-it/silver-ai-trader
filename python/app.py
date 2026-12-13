@@ -284,8 +284,10 @@ def tab_overview():
         hh = r.challenger.get("holdout_da_h")
         if hh is not None:
             H = r.challenger.get("horizon", len(r.future_prices))
+            ch = (r.champion or {}).get("holdout_da_h")
             m4.metric(f"保留集 T+{H} 方向準確率", ui.fmt_pct(hh),
-                      help=f"模型直接預測 {H} 個交易日後的漲跌，在保留集上的命中率（{r.challenger.get('holdout_n_h', 0)} 筆）")
+                      delta=f"{hh - ch:+.2f} vs 冠軍" if ch is not None and math.isfinite(ch) and math.isfinite(hh) else None,
+                      help=f"模型直接預測 {H} 個交易日後的漲跌，在保留集上的命中率（{r.challenger.get('holdout_n_h', 0)} 筆）；直接多日模型以這個數字晉升")
         else:
             m4.metric("交叉驗證 DA", ui.fmt_pct(r.cv["da"]) if r.cv else "—", help="只有選擇「時序交叉驗證」時才會計算")
         badge = "🏆 已晉升為冠軍" if r.promoted else ("🛡️ 未晉升" if r.mode != "predict" else f"📦 {r.model_source}")

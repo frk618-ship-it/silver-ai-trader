@@ -183,3 +183,23 @@ def test_promotion_rules():
     assert ok
     ok, _ = agent.should_promote(None, {"holdout_da": 60, "holdout_n": 5})
     assert not ok
+
+
+def test_direct_multi_day_models_are_promoted_on_t_plus_h():
+    champ = {"holdout_da": 51, "holdout_mape": 5.0, "holdout_da_h": 52, "holdout_n_h": 180, "horizon": 3}
+    # same T+1 accuracy and lower error, but worse at T+3: the page gates on T+3, so no promotion
+    worse_h = {"holdout_da": 51, "holdout_n": 186, "holdout_mape": 4.6,
+               "holdout_da_h": 43, "holdout_n_h": 180, "horizon": 3}
+    ok, why = agent.should_promote(champ, worse_h)
+    assert not ok and "T+3" in why
+    # better at T+3 by more than the margin wins even with worse T+1 and error
+    better_h = {**worse_h, "holdout_da": 45, "holdout_mape": 6.0, "holdout_da_h": 56}
+    ok, why = agent.should_promote(champ, better_h)
+    assert ok and "T+3" in why
+    # T+3 tie: lower error decides
+    tie = {**worse_h, "holdout_da_h": 52.5}
+    assert agent.should_promote(champ, tie)[0]
+    assert not agent.should_promote(champ, {**tie, "holdout_mape": 5.5})[0]
+    # too few T+H samples or no T+H score: never promoted, even without a champion
+    assert not agent.should_promote(None, {**worse_h, "holdout_n_h": 10})[0]
+    assert not agent.should_promote(None, {**worse_h, "holdout_da_h": float("nan")})[0]

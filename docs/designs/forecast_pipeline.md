@@ -70,7 +70,9 @@ claude repo「白銀 AI 訓練」workflow（手動觸發，可代替 App 訓練�
 3. 晉升規則（`should_promote`）：
    - 保留集少於 20 筆：不晉升。
    - 沒有冠軍：挑戰者直接上任。
-   - 挑戰者 T+1 方向命中率比冠軍高超過 1 個百分點：晉升。
+   - 比較的分數：直接多日模型用 **T+H 方向命中率**（和頁面門檻同一個分數），其他模型用 T+1。
+     直接多日模型沒有 T+H 分數或 T+H 樣本少於 20 筆：不晉升。
+   - 挑戰者的方向命中率比冠軍高超過 1 個百分點：晉升。
    - 差距在 ±1 個百分點內（含）：MAPE 較低者勝（挑戰者 MAPE 必須嚴格較低才晉升）。
    - 落後超過 1 個百分點：不晉升。
 4. 晉升時寫 `champion.pt` 並在 SQLite `models` 表標記為冠軍。每次訓練都會覆寫 `best.pt`（不論是否晉升）。
@@ -143,7 +145,7 @@ claude repo「白銀 AI 訓練」workflow（手動觸發，可代替 App 訓練�
 |---|---|
 | 冠軍很少更新（只在手動訓練時） | 接受。匯出的保留集分數每天以最新資料重算（樣本外），模型變差時頁面門檻會擋下 |
 | 分數不顯著（保留集約 70–180 筆，多日樣本重疊） | 門檻要求至少 20 筆、高於 50% 且高於猜多數方向；晉升規則的 1 個百分點仍偏寬鬆（接受，未改） |
-| 晉升看 T+1、頁面用 T+H | 接受；頁面門檻改看 T+H。可考慮讓多日模型以 T+H 晉升（未做） |
+| 晉升看 T+1、頁面用 T+H | 已修正：直接多日模型以 T+H 方向命中率晉升，和頁面門檻一致 |
 | 正規化範圍漂移、資料洩漏 | 已修：訓練段固定範圍、隨模型存檔；超出範圍的因子列在頁面。舊模型標示 `refit` |
 | 因子清單改變 | 名稱或順序不符時匯出失敗；新增預設開啟的因子會讓舊模型無法預測，需重新訓練 |
 | 資料來源被擋（CI 上常見 Google Trends、StockTwits） | 列出補位因子並顯示在頁面；觀察幾次後再決定是否加門檻或停用該因子 |
@@ -210,6 +212,7 @@ claude repo「白銀 AI 訓練」workflow（手動觸發，可代替 App 訓練�
 | 正規化範圍只用訓練段、隨模型存檔 | `test_export.py::test_training_saves_scaling_fitted_on_training_rows_only` |
 | 預測沿用存下的範圍、列出超出範圍的因子 | `test_export.py::test_export_reuses_saved_scaling_and_flags_new_highs` |
 | 舊模型（沒存範圍）仍可預測 | `test_export.py::test_old_models_without_saved_scaling_still_predict` |
+| 直接多日模型以 T+H 命中率晉升 | `test_core.py::test_direct_multi_day_models_are_promoted_on_t_plus_h` |
 | 命令列訓練改成 3 日模型（H 不同視為沒有冠軍）並備份 | `test_export.py::test_command_line_training_switches_to_a_three_day_model` |
 | 匯出不改動 App 資料目錄 | `test_export.py::test_export_uses_backed_up_champion` |
 | 門檻失敗就不採用、至少 20 筆、贏過猜多數方向 | claude `tests/test_silver_ai.py::test_hit_rate_check_fails_closed`、`test_hit_rate_check_must_beat_guessing_the_majority_direction` |

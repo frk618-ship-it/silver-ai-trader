@@ -48,23 +48,40 @@ def _clean(v):
 
 
 # ── 決策（純函式）──
+def _promotion_score(score: dict, horizon_first: bool) -> tuple[float | None, int, str]:
+    """(direction accuracy, sample count, label) used for promotion.
+
+    Direct multi-day models are judged on T+H, the score the consumer page
+    gates on; other models on T+1.
+    """
+    if horizon_first:
+        return score.get("holdout_da_h"), score.get("holdout_n_h") or 0, f"T+{score.get('horizon') or 'H'} 方向準確率"
+    return score.get("holdout_da"), score.get("holdout_n") or 0, "方向準確率"
+
+
+def _finite(x) -> bool:
+    return x is not None and math.isfinite(x)
+
+
 def should_promote(champion: dict | None, challenger: dict, da_margin: float = 1.0,
                    mape_margin: float = 0.0, min_holdout: int = 20) -> tuple[bool, str]:
-    cda = challenger.get("holdout_da")
-    if cda is None or not math.isfinite(cda):
-        return False, "挑戰者沒有有效的保留集分數"
-    if (challenger.get("holdout_n") or 0) < min_holdout:
-        return False, f"保留集僅 {challenger.get('holdout_n') or 0} 筆，不足以判定（需 {min_holdout} 筆）"
-    if not champion or champion.get("holdout_da") is None or not math.isfinite(champion["holdout_da"]):
+    multi = "holdout_da_h" in challenger
+    cda, cn, what = _promotion_score(challenger, multi)
+    if not _finite(cda):
+        return False, f"挑戰者沒有有效的保留集{what}"
+    if cn < min_holdout:
+        return False, f"保留集僅 {cn} 筆，不足以判定（需 {min_holdout} 筆）"
+    hda = _promotion_score(champion, multi)[0] if champion else None
+    if not _finite(hda):
         return True, "目前沒有冠軍模型，挑戰者直接上任"
-    d = cda - champion["holdout_da"]
+    d = cda - hda
     if d > da_margin:
-        return True, f"方向準確率 {cda:.2f}% 勝過冠軍 {champion['holdout_da']:.2f}%（+{d:.2f}）"
+        return True, f"{what} {cda:.2f}% 勝過冠軍 {hda:.2f}%（+{d:.2f}）"
     if abs(d) <= da_margin:
         cm, gm = champion.get("holdout_mape"), challenger.get("holdout_mape")
-        if cm is not None and gm is not None and math.isfinite(cm) and math.isfinite(gm) and cm - gm > mape_margin:
-            return True, f"方向準確率相當，但誤差較低（{gm:.2f}% < {cm:.2f}%）"
-    return False, f"未達晉升門檻（DA {cda:.2f}% vs 冠軍 {champion['holdout_da']:.2f}%）"
+        if _finite(cm) and _finite(gm) and cm - gm > mape_margin:
+            return True, f"{what}相當（{cda:.2f}% vs {hda:.2f}%），但誤差較低（{gm:.2f}% < {cm:.2f}%）"
+    return False, f"未達晉升門檻（{what} {cda:.2f}% vs 冠軍 {hda:.2f}%）"
 
 
 def should_retrain(perf: dict, min_n: int = 10, da_floor: float = 50.0) -> tuple[bool, str]:
