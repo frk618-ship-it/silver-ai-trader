@@ -2,7 +2,7 @@
 
 流程：從私人備份 repo 還原冠軍模型 → 抓最新行情 → 只預測（不訓練）→ 寫出 JSON。
 
-    python -m silver_trader.export -o silver_ai.json --days 5
+    python -m silver_trader.export -o silver_ai.json --days 3
 
 環境變數（擇一）：
     SILVER_DATA_TOKEN / GITHUB_TOKEN   可讀取備份 repo 的 GitHub token
@@ -61,7 +61,7 @@ def _out_of_range(md, scalers, factors: dict, config, tol: float = 0.0) -> list[
     return out
 
 
-def build(days: int = 5, top: int = 8, store=None, home: Path | None = None) -> dict:
+def build(days: int = 3, top: int = 8, store=None, home: Path | None = None) -> dict:
     """還原冠軍模型並產生預測；回傳可寫成 JSON 的 dict。"""
     from . import agent, config, market, pipeline, storage
     from .config import TrainParams
@@ -153,7 +153,7 @@ def build(days: int = 5, top: int = 8, store=None, home: Path | None = None) -> 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="匯出白銀冠軍模型的未來預測（JSON）")
     ap.add_argument("-o", "--output", default="silver_ai.json", help="輸出檔（- 代表標準輸出）")
-    ap.add_argument("--days", type=int, default=5, help="預測幾個交易日（預設 5；直接多日模型固定輸出訓練時的天數）")
+    ap.add_argument("--days", type=int, default=3, help="預測幾個交易日（預設 3；直接多日模型固定輸出訓練時的天數）")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     try:

@@ -69,7 +69,7 @@ def search_targets(cfg: SearchConfig, base: TrainParams) -> list[str]:
 def _with_target(p: TrainParams, target: str) -> TrainParams:
     p.pred_target = target
     if target == "multi" and p.future_days < 2:
-        p.future_days = 5          # 多日報酬率至少要 2 天
+        p.future_days = 3          # 多日報酬率至少要 2 天（預設 3）
     return p
 
 

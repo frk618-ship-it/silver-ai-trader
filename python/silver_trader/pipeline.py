@@ -230,13 +230,14 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
     if mode != "predict":
         if champ_meta and hold:
             cm, cmeta = _try_load(champion_path(), None, ds)
-            if cm is not None and cm.pred_target == p.pred_target:
+            # 預測目標或天數 H 不同就不是同一個問題（T+3 與 T+5 的命中率不能比），視為沒有冠軍
+            if cm is not None and cm.pred_target == p.pred_target and cm.horizon == model.horizon:
                 # 冠軍用它自己訓練時的正規化範圍看同一段資料（樣本與保留集位置都相同，只有尺度不同）
                 cs = scalers_from_meta(cmeta)
                 cds = build_dataset(data.frame, p.lookback, factors, scalers=cs) if cs else ds
                 champ_score = score_holdout(cm, cds, train_end)
             else:
-                say("現任冠軍的輸入形狀或預測目標不同，無法在同一保留集比較，視為無冠軍")
+                say("現任冠軍的輸入形狀、預測目標或預測天數不同，無法在同一保留集比較，視為無冠軍")
         promoted, verdict = agent.should_promote(champ_score, challenger)
         say(("🏆 晉升為新冠軍：" if promoted else "🛡️ 維持現任冠軍：") + verdict)
         if promoted:

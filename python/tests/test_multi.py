@@ -88,10 +88,10 @@ def test_pipeline_multi_end_to_end(monkeypatch):
     fakes.install(monkeypatch)
     md = market.load_market()
     r = pipeline.run(md, TrainParams(epochs=5, seed=3), config.default_factors(), "train_new")
-    assert r.params.pred_target == "multi" and len(r.future_prices) == 5 == len(r.future_dates)
+    assert r.params.pred_target == "multi" and len(r.future_prices) == 3 == len(r.future_dates)   # 預設 3 天
     assert "holdout_da_h" in r.challenger
     r2 = pipeline.run(md, TrainParams(future_days=7), config.default_factors(), "predict")
-    assert len(r2.future_prices) == 5 and len(r2.future_dates) == 5          # 天數由模型決定
+    assert len(r2.future_prices) == 3 and len(r2.future_dates) == 3          # 天數由模型決定
     # 接續訓練：N 不同就不能接續
-    r3 = pipeline.run(md, TrainParams(epochs=2, seed=3, future_days=3), config.default_factors(), "train_resume")
-    assert any("從零開始" in m for m in r3.messages) and len(r3.future_prices) == 3
+    r3 = pipeline.run(md, TrainParams(epochs=2, seed=3, future_days=4), config.default_factors(), "train_resume")
+    assert any("從零開始" in m for m in r3.messages) and len(r3.future_prices) == 4

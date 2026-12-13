@@ -98,7 +98,7 @@ class TrainParams:
     lr: float = 0.001
     directional_lambda: float = 0.3
     huber_delta: float = 1.0
-    future_days: int = 5          # 多日報酬率：模型輸出的天數（訓練時固定）；其他目標：遞迴預測的天數
+    future_days: int = 3          # 多日報酬率：模型輸出的天數（訓練時固定）；其他目標：遞迴預測的天數
     history_years: float = 2.0
     validation_mode: str = "none"   # none | kfold
     k_folds: int = 5

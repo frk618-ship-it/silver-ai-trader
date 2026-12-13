@@ -97,7 +97,7 @@ def test_export_keeps_the_fields_metal_alert_reads(monkeypatch, tmp_path, target
     out = export.build(store=storage.GitHubStore("tok", gh.repo), home=tmp_path / "exp")
     assert CONSUMER_FIELDS <= out.keys() and CONSUMER_MODEL_FIELDS <= out["model"].keys()
     assert out["schema"] == 1 and out["symbol"] == "SI=F"
-    assert all({"date", "price"} <= r.keys() for r in out["path"]) and len(out["path"]) == 5
+    assert all({"date", "price"} <= r.keys() for r in out["path"]) and len(out["path"]) == 3
     assert out["model"]["method"] == ("direct" if target == "multi" else "recursive")
 
 
@@ -112,7 +112,7 @@ def test_export_falls_back_to_latest_model_when_champion_is_unreadable(monkeypat
     m = out["model"]
     assert m["champion"] is False and m["source"] == "最近一次訓練的最佳模型"
     # 分數描述的是這次實際載入的模型，而不是資料庫裡的冠軍紀錄
-    assert m["trained_at"] is None and m["holdout_da_h"] is not None and len(out["path"]) == 5
+    assert m["trained_at"] is None and m["holdout_da_h"] is not None and len(out["path"]) == 3
 
 
 def test_export_lists_placeholder_factors(monkeypatch, tmp_path):
@@ -189,4 +189,18 @@ def test_old_models_without_saved_scaling_still_predict(monkeypatch, tmp_path):
     storage.backup(storage.GitHubStore("tok", gh.repo), "舊模型")
     out = export.build(store=storage.GitHubStore("tok", gh.repo), home=tmp_path / "exp")
     assert out["model"]["scaling"] == "refit" and out["model"]["out_of_range_factors"] == []
-    assert len(out["path"]) == 5
+    assert len(out["path"]) == 3
+
+
+def test_command_line_training_switches_to_a_three_day_model(monkeypatch, tmp_path):
+    from silver_trader import train as train_cli
+    gh = _train_and_backup(monkeypatch, seed=10, pred_target="multi", future_days=5)
+    store = storage.GitHubStore("tok", gh.repo)
+    out = train_cli.train({"future_days": 3, "epochs": 3, "seed": 11}, store=store, home=tmp_path / "train")
+    assert out["restored"] and out["basis"] == "現任冠軍" and out["params"]["future_days"] == 3
+    # T+3 和 T+5 不是同一個問題：視為沒有冠軍，新模型直接上任
+    assert out["promoted"] and out["champion_before"] is None and out["uploaded"]
+    assert out["challenger"]["horizon"] == 3
+    exp = export.build(store=store, home=tmp_path / "exp")
+    assert exp["model"]["horizon"] == 3 and len(exp["path"]) == 3 and exp["model"]["scaling"] == "frozen"
+    assert exp["model"]["champion"] is True
