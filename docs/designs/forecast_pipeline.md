@@ -1,100 +1,211 @@
 # 白銀 AI 預測流程（現況設計文件）
 
-> 狀態：依 2026-12-13 的程式碼整理的「現況」文件（as-built），供 EGM 審查使用。
-> 涵蓋兩個 repo：`silver-ai-trader`（模型訓練與匯出）與 `claude`（貴金屬預警頁的使用端）。
+> 狀態：依 2026-12-13 的程式碼整理的現況文件（as-built）。
+> 這份文件已依 EGM 審查（同目錄的 `*_report.md`）修訂，並反映之後的修正：
+> 匯出改報實際載入模型的分數、頁面門檻改為失敗就不採用、預測時檢查因子名稱與順序、
+> 正規化範圍改為訓練時固定並隨模型存檔。
+>
+> 涵蓋兩個 repo：
+> - [`silver-ai-trader`](https://github.com/frk618-ship-it/silver-ai-trader)：訓練、冠軍裁決、匯出。
+> - [`claude`](https://github.com/frk618-ship-it/claude)：靶材產業情報網站，「貴金屬價格預警」頁（`/metals/`）讀取預測。
 
-## 1. 目的與範圍
+## 1. 問題、目標與範圍
 
-貴金屬預警頁（`/metals/`）的白銀「未來一週價格預測」中心線，改用白銀 AI 冠軍模型的逐日預測；
-50% / 80% 價格區間仍沿用統計模型。本文件描述從「訓練冠軍模型」到「頁面顯示中心線」的完整流程，
-以及每一段的保護機制（何時不採用 AI、改回統計模型）。
+**問題**：貴金屬預警頁的一週預測原本只有統計模型（以動能與均線乖離做脊迴歸）。它的一週方向回測接近隨機
+（命中率約 45–53%），中心線參考性低。白銀另有一套多因子深度學習模型（Streamlit App），想讓頁面在它
+確實比較準的時候改用它的中心線。
 
-不在範圍內：Streamlit App 的介面、回測、超參數搜尋的細節。
+**目標**：
+1. 白銀的中心線在 AI 模型「證明比猜測準」時採用 AI 預測，否則自動退回統計模型，並在頁面說明原因。
+2. AI 的分數必須是樣本外的、描述的是實際產生預測的那個模型。
+3. 每個交易日自動更新，不需要人工介入；模型由使用者在 App 手動訓練。
 
-## 2. 參與者與資料流
+**不在範圍內**：Streamlit App 的介面、回測頁、超參數搜尋；統計模型本身的設計。
 
+## 2. 名詞
+
+| 名詞 | 意思 |
+|---|---|
+| 冠軍模型 | App 裡通過晉升裁決、目前上線的模型（`models/champion.pt`） |
+| 挑戰者 | 一次新訓練出來、要和冠軍比較的模型 |
+| 保留集 | 資料集最後 15% 的樣本（至少 20 筆；資料太少時可能更少），不參與訓練 |
+| 方向命中率（DA） | 預測漲跌方向猜對的比例。T+1 指隔日；T+H 指第 H 個交易日（直接多日模型，H 預設 5） |
+| 猜多數方向的基準 | 同一段保留集裡，永遠猜「上漲」或永遠猜「下跌」兩者中較高的命中率 = max(up, 100 − up)，up 為實際上漲比例 |
+| 直接多日模型（`multi` 目標，匯出時 `method = "direct"`） | 一次輸出 T+1…T+H 的累積對數報酬率，不逐日遞迴 |
+| 遞迴模型（其他目標，`method = "recursive"`） | 逐日預測，把預測價寫回時間窗再往前推 |
+| 正規化範圍 | 每個因子的 min/max，用來把輸入縮放到訓練時的 0–1 尺度 |
+
+## 3. 資料流
+
+```text
+Streamlit App（使用者手動觸發訓練）
+  └─ 訓練 → 保留集評分 → 冠軍裁決 → 存 models/champion.pt、best.pt、agent.db
+       └─ 每次訓練或預測後自動備份 silver-state.zip → 私人 repo silver-ai-data
+claude repo「白銀 AI 預測」workflow（每個交易日一次）
+  └─ checkout silver-ai-trader 預設分支 → pip install → python -m silver_trader.export --days 5
+       └─ 還原備份（暫存目錄）→ 抓最新行情 → 只預測不訓練 → data/metal_alert/silver_ai.json → commit
+claude repo「貴金屬價格預警」workflow（每小時）
+  └─ metal_alert 讀 silver_ai.json → 依序檢查（第 8 節）→ 採用 AI 中心線，或退回統計模型並說明原因
 ```
-Streamlit App（人工觸發訓練）
-  └─ 訓練 → 保留集評分 → 冠軍裁決 → 存 models/champion.pt + agent.db
-       └─ 自動備份 silver-state.zip → 私人 repo silver-ai-data
-GitHub Actions「白銀 AI 預測」（claude repo，每個交易日）
-  └─ checkout silver-ai-trader → pip install → python -m silver_trader.export --days 7
-       └─ 還原備份 → 抓最新行情 → 只預測（不訓練）→ data/metal_alert/silver_ai.json → commit
-GitHub Actions「貴金屬價格預警」（每小時）
-  └─ metal_alert 讀 silver_ai.json → 檢查格式、新鮮度、命中率、基準日落後 → 套成中心線或改回統計模型
-```
 
-## 3. 模型與訓練（silver-ai-trader）
+## 4. 模型與訓練（silver-ai-trader）
 
-- **因子**：25 個（第 0 欄永遠是白銀價格），每個因子用整段資料的 min/max 正規化到 0–1
-  （[config.py](../../python/silver_trader/config.py)、[dataset.py](../../python/silver_trader/dataset.py)）。
-- **時間窗**：lookback 天（預設 10），樣本 t 的輸入是 t−lookback…t−1，目標是第 t 天。
-  預測未來時用「以最新一天結尾」的時間窗 `X_live`。
-- **模型**：BiGRU / LSTM / Transformer / TimesFM 風格（[models.py](../../python/silver_trader/models.py)）。
-- **預設預測目標 `multi`**：一次直接輸出 T+1…T+H（H = `future_days`，預設 5）相對前一日收盤的累積對數報酬率，
-  各欄以訓練列的平均與標準差標準化，統計量隨模型存檔（`multi_stats`）。
-- **防偷看**：訓練列剔除 T+H 目標超出訓練段的樣本（[training.py](../../python/silver_trader/training.py) `_multi_rows`）。
-- **保留集**：樣本最後 15%（至少 20 筆）不參與訓練（`split_holdout`）。
+- **因子**：最多 25 個。第 0 欄永遠是白銀期貨價格；其餘是 SLV、黃金、原油、美元指數、VIX、10 年期殖利率、銅、
+  TIPS、COT 部位、Fear & Greed、StockTwits、Google Trends，以及由價格算出的技術指標。使用者可選用其中一部分。
+- **時間窗**：每個樣本用前 lookback 天（預設 10）的因子預測下一天起的目標。預測未來時用「以最新一天結尾」的時間窗。
+- **預設目標**：直接多日模型，H 預設 5。目標各欄用訓練列的平均與標準差標準化，統計量隨模型存檔。
+- **正規化範圍（訓練時固定）**：每個因子的 min/max 只用訓練段計算（到最後一個訓練樣本的目標日為止），
+  隨模型存進 meta。保留集與之後的資料不影響尺度；之後預測一律沿用這組範圍，新資料超出 0–1 時不截斷。
+- **防止資料洩漏**：
+  - 多日目標剔除「T+H 落在訓練段之外」的訓練列，答案不會落進保留集。
+  - 正規化範圍只用訓練段計算（見上）。
+- **保留集**：樣本最後 15%，時間順序、不打亂。
 
-## 4. 冠軍裁決（[pipeline.py](../../python/silver_trader/pipeline.py)、[agent.py](../../python/silver_trader/agent.py)）
+## 5. 冠軍裁決（App 內）
 
-1. 新模型（挑戰者）與現任冠軍在**同一段保留集**評分（[predict.py](../../python/silver_trader/predict.py) `score_holdout`）。
-2. 冠軍的輸入形狀或預測目標不同時，視為沒有冠軍。
-3. `should_promote`：保留集至少 20 筆；T+1 方向準確率（DA）贏冠軍超過 1 個百分點就晉升；
-   差距在 1 點內時比 MAPE。沒有冠軍時直接上任。
-4. 晉升時寫 `models/champion.pt`，並在 SQLite `models` 表把冠軍標記為 `champion`，
-   記錄當時的 `holdout_da`、`holdout_mape`、`holdout_n`。
-5. 每次訓練或預測後，App 把 `agent.db`、`settings.json`、`best.pt`、`champion.pt` 打包備份到 `silver-ai-data`
-   （[storage.py](../../python/silver_trader/storage.py)）。
+1. 挑戰者在保留集上評分。現任冠軍用**它自己存的正規化範圍**看同一段資料、同一個保留集評分。
+2. 冠軍的輸入形狀、因子或預測目標與挑戰者不同時，無法比較，視為沒有冠軍。
+3. 晉升規則（`should_promote`）：
+   - 保留集少於 20 筆：不晉升。
+   - 沒有冠軍：挑戰者直接上任。
+   - 挑戰者 T+1 方向命中率比冠軍高超過 1 個百分點：晉升。
+   - 差距在 ±1 個百分點內（含）：MAPE 較低者勝（挑戰者 MAPE 必須嚴格較低才晉升）。
+   - 落後超過 1 個百分點：不晉升。
+4. 晉升時寫 `champion.pt` 並在 SQLite `models` 表標記為冠軍。每次訓練都會覆寫 `best.pt`（不論是否晉升）。
 
-## 5. 匯出（[export.py](../../python/silver_trader/export.py)）
+## 6. 匯出（silver-ai-trader `python -m silver_trader.export`）
 
-1. 用 `SILVER_DATA_TOKEN` 從 `silver-ai-data` 還原備份到暫存目錄。
-2. 以 `pipeline.run(..., mode="predict")` 載入冠軍（沒有冠軍時用 `best.pt`），沿用模型存檔時的
-   lookback、因子與預測目標；抓最新行情重建資料集，只做推論。
-3. 輸出 JSON（schema 1）：
-   - `path`：逐日預測價（`--days 7`，但 `multi` 模型最多輸出 H 天，所以實際是 5 天）。
-   - `base_date` / `base_price`：最新日 K 的日期與收盤價。
-   - `model.holdout_da` / `holdout_mape` / `holdout_n`：來自 `agent.db` 冠軍紀錄（晉升當時的分數）。
-   - `model.holdout_da_h` / `holdout_n_h`：本次匯出時，用**目前資料**的最後 15% 重新計算的 T+H 方向命中率。
-   - `drivers`：因子敏感度（`multi` 模型是對 T+H 價格的影響）。
-4. 匯出過程中 `pipeline.run` 也會寫預測日誌與執行紀錄，但寫在暫存目錄，結束後丟棄。
+1. 用 `SILVER_DATA_TOKEN`（唯讀即可）從 `silver-ai-data` 還原備份到暫存目錄；App 自己的資料目錄不會被動到。
+2. 挑選模型：依序 `champion.pt`、`best.pt`，讀不了的檔案跳過（壞掉的冠軍檔不會讓匯出失敗）。
+3. 抓最新行情，沿用模型存檔時的 lookback、因子與正規化範圍重建資料集，只做推論。
+   - 已存的因子名稱或順序與目前程式不同：直接失敗（要求重新訓練），避免輸入錯位。
+   - 舊模型沒有存正規化範圍：改用目前資料計算（`scaling = "refit"`），重新訓練後就會固定。
+4. 在目前資料的保留集上重新評分。這段保留集永遠在模型訓練段之後，所以是**滾動的樣本外分數**。
+5. 預測紀錄與執行紀錄寫在暫存目錄，結束後丟棄。
 
-## 6. 排程（claude repo `.github/workflows/silver-ai-forecast.yml`）
+### 輸出 JSON（`schema = 1`）
 
-- 主要由 Claude 每日任務在台北 07:27 以 `workflow_dispatch` 觸發；GitHub 排程 `23 22 * * 1-5` 當備援（常延遲數小時）。
-- 每次 checkout `silver-ai-trader` 的**預設分支最新版**，沒有固定版本。
-- 產生的 `silver_ai.json` 有變化才 commit，push 失敗時 rebase 重試 4 次。
+| 欄位 | 內容 |
+|---|---|
+| `schema`、`symbol`（`"SI=F"`）、`source`、`app_url`、`generated_at` | 格式與產生時間（UTC） |
+| `base_date`、`base_price` | 最新日 K 的日期與收盤價 |
+| `path[]` | 逐日預測：`date`、`price`、`p_up`（只有方向類模型有） |
+| `model.source`、`model.champion` | 實際載入的模型；`champion = false` 代表冠軍檔讀不到、改用最近一次訓練的模型 |
+| `model.method`、`model.horizon` | `direct` / `recursive`；實際輸出天數（直接多日模型 = H） |
+| `model.holdout_da`、`holdout_n`、`holdout_up` | T+1 方向命中率、筆數、實際上漲比例（實際載入的模型、目前資料） |
+| `model.holdout_da_h`、`holdout_n_h`、`holdout_up_h` | 同上，T+H（只有直接多日模型） |
+| `model.scaling` | `frozen`（沿用訓練時範圍）或 `refit`（舊模型，用目前資料） |
+| `model.out_of_range_factors` | 最新值超出訓練範圍的因子名稱 |
+| `model.placeholder_factors` | 模型有用到、但這次資料來源失敗而以中性值補位的因子名稱 |
+| `model.algorithm`、`pred_target`、`lookback`、`n_factors`、`trained_at` | 模型資訊（`trained_at` 只在載入冠軍時有值） |
+| `drivers[]`、`drivers_horizon` | 因子敏感度（把最後一天的因子 ±5% 看預測價變化；多日模型看 T+H） |
+| `live_quote`、`data_sources` | 即時報價；真實資料來源數 / 總數 |
 
-## 7. 使用端（claude repo [metal_alert/silver_ai.py](../../../claude/metal_alert/silver_ai.py)、[engine.py](../../../claude/metal_alert/engine.py)、[forecast.py](../../../claude/metal_alert/forecast.py)）
+這些欄位由 `python/tests/test_export.py` 的 `CONSUMER_FIELDS`、`CONSUMER_MODEL_FIELDS` 固定；改名或移除會讓測試失敗。
 
-依序檢查，任一項不通過就改用統計模型，並在頁面顯示原因：
+## 7. 排程（claude repo `.github/workflows/silver-ai-forecast.yml`）
 
-1. 檔案存在、`schema == 1`、`symbol == "SI=F"`、價格都大於 0。
-2. **新鮮度**：`generated_at` 距今不超過 4 天。
-3. **命中率門檻**：`method == "direct"` 時看 `holdout_da_h`（T+H），否則看 `holdout_da`；低於 50% 不採用。沒有命中率時視為可用。
-4. **基準日落後**：AI 的 `base_date` 落後最新日 K 超過 2 個交易日不採用。
-5. **套用方式**：把 AI 第 k 天的預測價 ÷ AI 基準價，乘上目前最新日 K 收盤，套到頁面一週的第 k 天（相對漲跌，不是絕對價格）。
-   至少涵蓋 3 天且包含週最後一天才採用。
-6. 中心線換成 AI；區間寬度、殘差分位數沿用統計模型；`p_up` 用 AI 的 5 日漲跌換算成統計模型的 z 值計算。
+- 主要觸發：排程任務「靶材新聞每日觸發與摘要」（Claude Code 雲端排程，台北 07:27）以 `workflow_dispatch` 觸發。
+- 備援：GitHub 排程 `23 22 * * 1-5`（UTC，即台北週二至週六 06:23）；workflow 註解記載實際常延遲數小時。
+- 每次 checkout `silver-ai-trader` 預設分支最新版（未固定版本），Python 3.12。
+- 檔案有變化才 commit；push 失敗時 pull --rebase 後重試，最多 4 次。
+- 匯出失敗時 workflow 失敗、舊檔保留；頁面最多沿用 4 個日曆天（見第 8 節）。
 
-## 8. 已知限制
+## 8. 使用端（claude repo `metal_alert/`）
 
-- 冠軍只在使用者到 App 手動訓練時更新；沒有自動重訓。
-- 交易日只排除週末，不排除美國假日（`next_trading_days`、`_weekdays_between`）。
-- 頁面命中率門檻用的是保留集分數，不是實際上線後的預測對帳結果（對帳只存在 App 的 `agent.db`）。
+依序檢查，任一項不通過就改用統計模型，並把原因寫在頁面上：
+
+1. **格式**：檔案存在、`schema == 1`、`symbol == "SI=F"`、所有價格大於 0。
+2. **新鮮度**：`generated_at` 距 metal_alert 執行時不超過 4 個日曆天。
+3. **命中率門檻**（`hit_rate_issue`，失敗就不採用）：
+   - `model.champion == false`：不採用（沒有通過晉升裁決）。
+   - 直接多日模型看 T+H 的分數，遞迴模型看 T+1 的分數；沒有分數：不採用。
+   - 保留集少於 20 筆：不採用。
+   - 方向命中率低於 50%：不採用。
+   - 有 `up` 時，方向命中率必須**高於**猜多數方向的基準（相等也不採用）。
+4. **基準日落後**：AI 的 `base_date` 落後頁面最新日 K 超過 2 個交易日（只排除週末）：不採用。
+5. **套用方式**：頁面一週是最新日 K 之後的 5 個平日。第 k 天的中心線 =
+   AI 第 k 天預測價 ÷ AI 基準價 × 頁面最新收盤。
+   - 這是近似：AI 基準日落後 1–2 天時，AI 的 k 日漲跌被套到從最新收盤起算的 k 天，AI 沒看到的那 1–2 個交易日不在預測內。
+   - 至少涵蓋 3 天且包含一週的最後一天才採用。
+6. **區間與上漲機率**：
+   - 50% / 80% 區間的寬度用統計模型的波動（EWMA）與殘差分位數，以 AI 中心線為中心。
+   - 上漲機率：z = ln(AI 第 5 天預測價 ÷ 基準價) ÷ (統計模型日波動 × √5)；p_up = 殘差分布平移 z 之後大於 0 的比例。
+   - 所以區間描述的是統計模型的誤差，不是 AI 的誤差。
+7. **頁面顯示**：採用時，模型判讀區列出 T+1 / T+H 命中率、猜多數方向的基準、輸入正規化方式、
+   超出訓練範圍的因子、補位的因子、訓練與產生時間。
+
+## 9. 風險與處理
+
+| 風險 | 處理 |
+|---|---|
+| 冠軍很少更新（只在手動訓練時） | 接受。匯出的保留集分數每天以最新資料重算（樣本外），模型變差時頁面門檻會擋下 |
+| 分數不顯著（保留集約 70–180 筆，多日樣本重疊） | 門檻要求至少 20 筆、高於 50% 且高於猜多數方向；晉升規則的 1 個百分點仍偏寬鬆（接受，未改） |
+| 晉升看 T+1、頁面用 T+H | 接受；頁面門檻改看 T+H。可考慮讓多日模型以 T+H 晉升（未做） |
+| 正規化範圍漂移、資料洩漏 | 已修：訓練段固定範圍、隨模型存檔；超出範圍的因子列在頁面。舊模型標示 `refit` |
+| 因子清單改變 | 名稱或順序不符時匯出失敗；新增預設開啟的因子會讓舊模型無法預測，需重新訓練 |
+| 資料來源被擋（CI 上常見 Google Trends、StockTwits） | 列出補位因子並顯示在頁面；觀察幾次後再決定是否加門檻或停用該因子 |
+| 跨 repo 未固定版本 | 接受（單一維護者）；欄位由測試固定。必要時可改成固定 SHA |
+| 匯出漏跑或失敗 | 頁面最多沿用 4 個日曆天、基準日最多落後 2 個交易日，之後退回統計模型 |
+| 美國假日 | 交易日只排除週末；頁面以相對漲跌套用，日期不必完全對齊 |
+| 日 K 可能是盤中未完成的 K 棒 | 未處理；觀察中 |
+
+## 10. 考慮過的替代方案
+
+- **全部用 AI（含區間）**：保留集太小、樣本重疊，AI 自己的分位數比統計模型的區間更不穩定，暫不採用。
+- **混合兩條中心線**：需要決定權重，且兩者方向命中率都接近隨機；改以門檻擇一。
+- **在 CI 定期重新訓練**：需要可寫入的 token、會和 App 的備份競爭、保留集小時冠軍會頻繁更替；不採用。
+- **保存每次匯出的預測紀錄做線上對帳**：匯出的保留集分數已是滾動樣本外，暫不需要；分數證明誤導時再考慮。
+- **改用不需正規化範圍的特徵（報酬率、滾動 z 值）**：等於重新設計模型；先以固定範圍解決。
 
 ## Implementation Plan (as built)
 
-本節對應目前的程式碼，供實作面審查（每一步都是現有行為）：
+本節是現況程式碼的對照表（步驟 1–5 描述現有行為，步驟 6 是測試）。
 
-1. `silver_trader/export.py` `build()`：還原 → `load_model` 讀冠軍 meta → `market.load_market()` →
-   `pipeline.run(md, TrainParams(future_days=days, history_years=mp.history_years), config.default_factors(), "predict")` → 組 JSON。
-2. `silver_trader/pipeline.py` `run()` predict 分支：依序嘗試 `champion.pt`、`best.pt`；用 meta 的 params 覆蓋，
-   但 `future_days`、`history_years` 用呼叫端的值；因子用 meta 的 `factors`；`split_holdout` 後用 `score_holdout` 算 `challenger`。
-3. `silver_trader/predict.py` `forecast()`：`multi` 目標回傳 `min(days, horizon)` 天；`score_holdout()` 的
-   `holdout_da_h` 只算 T+H 已有實際價格的樣本。
-4. `.github/workflows/silver-ai-forecast.yml`：安裝 `silver-ai-trader/python/requirements.txt`，執行匯出，commit `data/metal_alert/silver_ai.json`。
-5. `metal_alert/silver_ai.py` `load()` → `center_for()` → `model_info()`；`metal_alert/engine.py` `_forecast()` 串接；
-   `metal_alert/forecast.py` `forecast(daily, center=...)` 套用中心線。
-6. 測試：`silver-ai-trader/python/tests/test_export.py`、`test_multi.py`；claude repo 的 `tests/` 中 metal_alert 相關測試。
+**silver-ai-trader（路徑相對於 repo 根目錄）**
+
+1. `python/silver_trader/export.py` `build(days=5, top=8, store=None, home=None)`：
+   - 暫時把 `SILVER_TRADER_HOME` 指到暫存目錄，`storage.restore()` 還原備份。
+   - `pipeline.load_saved()` 取得 (模型, meta, 標籤)，`mp` = meta 裡的訓練參數，只用來取 `history_years`。
+   - `market.load_market()` → `pipeline.run(md, TrainParams(future_days=days, history_years=mp.history_years), …, "predict")`。
+   - 組 JSON；分數取自 `r.challenger`（這次載入的模型在目前資料上的保留集分數，變數名沿用挑戰者）；
+     `_out_of_range()` 比對最新一天與存下的範圍；`market.placeholder_factors()` 依資料來源狀態找出補位因子。
+2. `python/silver_trader/pipeline.py` `run()`：
+   - predict 分支：`load_saved()`；meta 的訓練參數覆蓋呼叫端傳入的 `TrainParams`，但 `future_days`、`history_years`
+     用呼叫端的值（`future_days` 不會改變模型的 H，H 由模型本身的 `horizon` 決定）；
+     因子 = 預設全開再以 meta 的 `factors` 覆蓋；`feature_keys` 不符就 `RuntimeError`；
+     `build_dataset(…, scalers=scalers_from_meta(meta))`。
+   - 訓練分支：`build_for_training()` 只用訓練段計算正規化範圍；`best.pt` 與 `champion.pt` 的 meta 存
+     `params`、`factors`、`feature_keys`、`scalers`；冠軍比較時用冠軍自己的 `scalers` 重建資料集再評分。
+3. `python/silver_trader/dataset.py`：`build_dataset(frame, lookback, selected, max_samples, scalers, fit_rows)`、
+   `build_for_training()`、`scalers_to_meta()` / `scalers_from_meta()`、`split_holdout()`。
+4. `python/silver_trader/predict.py`：`forecast()` 的直接多日模型回傳 `min(days, horizon)` 天；
+   `score_holdout()` 回傳 `holdout_da/mape/n/up`，直接多日模型另有 `holdout_da_h/n_h/up_h`（只算 T+H 已有實際價格的樣本）。
+
+**claude repo**
+
+5. `.github/workflows/silver-ai-forecast.yml`：缺 `SILVER_DATA_TOKEN` 時直接失敗；`cd silver-ai-trader/python` 後執行
+   `python -m silver_trader.export -o "$GITHUB_WORKSPACE/data/metal_alert/silver_ai.json" --days 5`；有變化才 commit。
+6. `metal_alert/silver_ai.py`：`load()`（第 8 節檢查 1–3）、`center_for()`（檢查 4–5）、`model_info()`（整理給頁面）；
+   `metal_alert/engine.py` `_forecast()` 依序呼叫，通過就把中心線傳給 `metal_alert/forecast.py` `forecast(daily, center=…)`，
+   否則記下原因並用統計模型；`metal_alert/template.html` 的 `renderAiForecast` 顯示模型判讀區。
+
+**測試**
+
+| 規則 | 測試 |
+|---|---|
+| 匯出欄位（給 metal_alert） | silver-ai-trader `python/tests/test_export.py::test_export_keeps_the_fields_metal_alert_reads` |
+| 冠軍檔壞掉時改用最近一次訓練的模型、`champion = false` | `test_export.py::test_export_falls_back_to_latest_model_when_champion_is_unreadable` |
+| 因子順序不符時拒絕預測 | `test_export.py::test_predict_refuses_a_model_with_reordered_factors` |
+| 補位因子 | `test_export.py::test_export_lists_placeholder_factors` |
+| 正規化範圍只用訓練段、隨模型存檔 | `test_export.py::test_training_saves_scaling_fitted_on_training_rows_only` |
+| 預測沿用存下的範圍、列出超出範圍的因子 | `test_export.py::test_export_reuses_saved_scaling_and_flags_new_highs` |
+| 舊模型（沒存範圍）仍可預測 | `test_export.py::test_old_models_without_saved_scaling_still_predict` |
+| 匯出不改動 App 資料目錄 | `test_export.py::test_export_uses_backed_up_champion` |
+| 門檻失敗就不採用、至少 20 筆、贏過猜多數方向 | claude `tests/test_silver_ai.py::test_hit_rate_check_fails_closed`、`test_hit_rate_check_must_beat_guessing_the_majority_direction` |
+| 基準日落後與相對漲跌套用 | `tests/test_silver_ai.py::test_center_for_rebases_when_a_new_session_has_opened` |
+| 頁面顯示命中率基準、正規化、超出範圍與補位因子 | `tests/test_silver_ai.py::test_engine_shows_base_rate_and_placeholder_factors` |
+
+執行：silver-ai-trader `cd python && python -m pytest -q tests`；claude repo `set -o pipefail; python -m pytest -q`。
+
+未涵蓋：AI 基準日晚於頁面最新日 K（日 K 過舊）、保留集為 0 筆、盤中未完成的日 K。
