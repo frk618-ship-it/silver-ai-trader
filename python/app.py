@@ -309,13 +309,17 @@ def settings_form() -> tuple[TrainParams, dict]:
     st.markdown("##### 模型")
     c1, c2, c3 = st.columns(3)
     algo = c1.selectbox("演算法", config.ALGORITHMS, index=config.ALGORITHMS.index(p.algorithm),
-                        help="BiGRU 是預設；Transformer / TimesFM 對長 lookback 較有利")
+                        help="BiGRU 是預設；Transformer / TimesFM 對長 lookback 較有利。"
+                             "LightGBM：梯度提升樹，用時間窗的摘要特徵，幾秒就訓練完；"
+                             "Chronos：Amazon 預訓練的時間序列模型，不需訓練，只看白銀價格，lookback 至少 32（建議 64 以上）。"
+                             "這兩個只支援「多日報酬率」，Epochs、批次、學習率等訓練參數對它們無效")
     targets = list(config.PRED_TARGETS)
     target = c2.selectbox("預測目標", targets, index=targets.index(p.pred_target),
                           format_func=lambda k: config.PRED_TARGETS[k],
                           help="多日報酬率（建議）：一次直接預測 T+1…T+N 的累積報酬率；價格迴歸：預測下一日價格；"
                                "方向分類：預測漲跌機率；雙頭：兩者兼具；對數報酬率：預測隔日報酬率（多日靠遞迴）")
-    lookback = c3.slider("Lookback（天）", 5, 60, p.lookback, 1, help="每個樣本看過去幾天的資料")
+    lookback = c3.slider("Lookback（天）", 5, 128, p.lookback, 1,
+                         help="每個樣本看過去幾天的資料；Chronos 以此為歷史長度，至少 32")
     c1, c2, c3 = st.columns(3)
     layers = c1.select_slider("隱藏單元", [16, 32, 48, 64, 96, 128], value=p.layers)
     if target == "multi":

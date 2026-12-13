@@ -91,13 +91,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--future-days", type=int, help="直接多日模型的預測天數 H")
     ap.add_argument("--algorithm", choices=ALGORITHMS)
     ap.add_argument("--pred-target", choices=list(PRED_TARGETS))
+    ap.add_argument("--lookback", type=int, help="時間窗天數（Chronos 至少 32）")
     ap.add_argument("--epochs", type=int)
     ap.add_argument("--seed", type=int)
     ap.add_argument("--no-upload", action="store_true", help="只訓練，不備份")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     overrides = {"future_days": args.future_days, "algorithm": args.algorithm, "pred_target": args.pred_target,
-                 "epochs": args.epochs, "seed": args.seed}
+                 "lookback": args.lookback, "epochs": args.epochs, "seed": args.seed}
     try:
         out = train(overrides, upload=not args.no_upload)
     except Exception as e:  # noqa: BLE001

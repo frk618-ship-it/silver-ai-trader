@@ -29,7 +29,7 @@ Python 版在伺服器上抓資料，**沒有瀏覽器 CORS 的限制**，不需
 雲端版的注意事項：
 
 - **模型與紀錄**：App 休眠或重新部署時伺服器硬碟會清空；設定下方的「保存模型」後會自動備份與還原。
-- **速度**：免費主機 CPU 較少。標準 400 epochs 約 20 秒（LSTM／Transformer／TimesFM）到 70 秒（BiGRU）。
+- **速度**：免費主機 CPU 較少。標準 400 epochs 約 20 秒（LSTM／Transformer／TimesFM）到 70 秒（BiGRU）。LightGBM 幾秒；Chronos 不訓練，第一次使用會先下載約 90 MB 的模型權重。
 - **相依套件**：`requirements.txt` 指定只裝 CPU 版 PyTorch，避免下載用不到的 GPU 函式庫。
 
 ## 💾 保存模型（自動備份到 GitHub）

@@ -74,7 +74,7 @@ FACTOR_KEYS = [f.key for f in FACTORS]
 OPTIONAL_FACTOR_KEYS = FACTOR_KEYS[1:]
 FACTOR_NAME = {f.key: f.name for f in FACTORS}
 
-ALGORITHMS = ["BiGRU", "LSTM", "Transformer", "TimesFM"]
+ALGORITHMS = ["BiGRU", "LSTM", "Transformer", "TimesFM", "LightGBM", "Chronos"]
 PRED_TARGETS = {
     "price": "價格迴歸",
     "direction": "方向分類",

@@ -123,6 +123,8 @@ def factor_influence(model: SilverModel, ds: Dataset, delta: float = 0.05) -> di
     """中央差分敏感度：把最後一天的某個因子 ±delta，看 T+1 預測價格變化（美元）。"""
     from .config import FACTOR_NAME
 
+    if not getattr(model, "uses_factors", True):     # Chronos only reads the price
+        return {}
     base = _live_window(ds)
     batch = []
     for j in range(1, ds.n_features):

@@ -62,11 +62,20 @@ claude repo「白銀 AI 訓練」workflow（手動觸發，可代替 App 訓練�
   - 多日目標剔除「T+H 落在訓練段之外」的訓練列，答案不會落進保留集。
   - 正規化範圍只用訓練段計算（見上）。
 - **保留集**：樣本最後 15%，時間順序、不打亂。
+- **模型種類**：神經網路（BiGRU、LSTM、Transformer、TimesFM 風格）與兩個非神經網路挑戰者，後兩者只支援直接多日目標：
+  - **LightGBM**：每個預測日各一棵梯度提升樹模型（Huber 損失、300 輪、7 片葉子、取樣 0.8）。
+    特徵是每個時間窗的摘要：各因子最後一天的值、整個窗與最近 5 天的變化、白銀 1/2/3/5/10/20 日對數報酬率與日報酬波動度。
+    模型以文字存在檢查點裡，用同樣的 `weights_only` 方式載入。
+  - **Chronos**（預設 `amazon/chronos-3-mini`）：預訓練的時間序列模型，零樣本、不訓練，只看時間窗內的白銀價格
+    （lookback 就是它的歷史長度，至少 32 天），取中位數預測換算成 T+1…T+H 累積對數報酬率。
+    權重在第一次使用時從 Hugging Face 下載；其他因子不使用，因子影響為空。
 
 ## 5. 冠軍裁決（App 或命令列訓練）
 
-1. 挑戰者在保留集上評分。現任冠軍用**它自己存的正規化範圍**看同一段資料、同一個保留集評分。
-2. 冠軍的輸入形狀、因子、預測目標或預測天數 H 與挑戰者不同時，無法比較，視為沒有冠軍（例如從 T+5 改成 T+3 後第一次訓練）。
+1. 挑戰者在保留集上評分。現任冠軍用**它自己的 lookback、因子與存下的正規化範圍**重建資料集，
+   在同樣的保留集目標日（兩邊資料集都以最新一天結尾，取最後同樣筆數）上評分。
+   所以 lookback 或因子不同的挑戰者（例如 lookback 64 的 Chronos）仍然要和冠軍比較，不會直接上任。
+2. 冠軍讀不到，或預測目標、預測天數 H 與挑戰者不同時，無法比較，視為沒有冠軍（例如從 T+5 改成 T+3 後第一次訓練）。
 3. 晉升規則（`should_promote`）：
    - 保留集少於 20 筆：不晉升。
    - 沒有冠軍：挑戰者直接上任。
@@ -180,14 +189,19 @@ claude repo「白銀 AI 訓練」workflow（手動觸發，可代替 App 訓練�
      因子 = 預設全開再以 meta 的 `factors` 覆蓋；`feature_keys` 不符就 `RuntimeError`；
      `build_dataset(…, scalers=scalers_from_meta(meta))`。
    - 訓練分支：`build_for_training()` 只用訓練段計算正規化範圍；`best.pt` 與 `champion.pt` 的 meta 存
-     `params`、`factors`、`feature_keys`、`scalers`；冠軍比較時用冠軍自己的 `scalers` 重建資料集再評分。
+     `params`、`factors`、`feature_keys`、`scalers`；冠軍比較由 `_score_champion()` 用冠軍自己的 lookback、因子與
+     `scalers` 重建資料集，從 `len(cds.X) − hold` 開始評分（先確認第一個保留集目標日與挑戰者相同）。
+2a. `python/silver_trader/tabular.py`：`LightGBMModel`、`ChronosModel`，和 `SilverModel` 同樣提供
+   `predict(X)`（回傳標準化的多日報酬率）、`config`、`horizon`、`multi_stats`、`state_dict()`；
+   `models.build_model()` / `load_model()` 依演算法分派，`training.train_model()` 對它們呼叫 `fit()`；
+   設定裡的 `price_range` 用來把時間窗的價格欄還原成美元。
 3. `python/silver_trader/dataset.py`：`build_dataset(frame, lookback, selected, max_samples, scalers, fit_rows)`、
    `build_for_training()`、`scalers_to_meta()` / `scalers_from_meta()`、`split_holdout()`。
 4. `python/silver_trader/predict.py`：`forecast()` 的直接多日模型回傳 `min(days, horizon)` 天；
    `score_holdout()` 回傳 `holdout_da/mape/n/up`，直接多日模型另有 `holdout_da_h/n_h/up_h`（只算 T+H 已有實際價格的樣本）。
 4a. `python/silver_trader/train.py` `train(overrides, store=None, home=None, upload=True)`：還原備份到暫存目錄，
    以冠軍 meta 的參數與因子為基礎（沒有冠軍就用存下的設定），套上 `--future-days`、`--algorithm`、`--pred-target`、
-   `--epochs`、`--seed`，跑 `pipeline.run(…, "train_new")`（冠軍裁決同第 5 節），再備份回 silver-ai-data，印出摘要 JSON。
+   `--lookback`、`--epochs`、`--seed`，跑 `pipeline.run(…, "train_new")`（冠軍裁決同第 5 節），再備份回 silver-ai-data，印出摘要 JSON。
 
 **claude repo**
 

@@ -80,6 +80,8 @@ def train_model(model: SilverModel, ds: Dataset, p: TrainParams, idx: np.ndarray
                 restore_best: bool = True) -> TrainResult:
     """以 Adam 訓練；記錄每 epoch 的 loss，結束時套回最佳權重。"""
     idx = np.arange(len(ds.X)) if idx is None else np.asarray(idx)
+    if not isinstance(model, torch.nn.Module):          # LightGBM / Chronos (tabular.py)
+        return model.fit(ds, idx, seed=p.seed, on_epoch=on_epoch)
     epochs = p.epochs if epochs is None else epochs
     patience = p.early_stop_patience if patience is None else patience
     target = model.pred_target
@@ -160,7 +162,8 @@ def _multi_rows(model: SilverModel, ds: Dataset, idx: np.ndarray) -> tuple[np.nd
 
 def new_model(p: TrainParams, ds: Dataset) -> SilverModel:
     set_seed(p.seed)
-    return build_model(p.algorithm, p.lookback, ds.n_features, p.layers, p.pred_target, horizon=p.future_days)
+    return build_model(p.algorithm, p.lookback, ds.n_features, p.layers, p.pred_target, horizon=p.future_days,
+                       price_range=[ds.price_scaler.min, ds.price_scaler.max])
 
 
 def walk_forward_cv(ds: Dataset, p: TrainParams, on_fold: Callable[[int, int, str], None] | None = None,

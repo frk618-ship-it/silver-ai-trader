@@ -1,4 +1,4 @@
-"""PyTorch 模型：BiGRU / LSTM / Transformer / TimesFM（結構對應 HTML 版）。"""
+"""PyTorch 模型：BiGRU / LSTM / Transformer / TimesFM（結構對應 HTML 版）；LightGBM / Chronos 見 tabular.py。"""
 from __future__ import annotations
 
 import math
@@ -149,7 +149,15 @@ class SilverModel(nn.Module):
 
 
 def build_model(algorithm: str, lookback: int, n_feat: int, units: int, pred_target: str,
-                horizon: int = 1) -> SilverModel:
+                horizon: int = 1, **extra) -> SilverModel:
+    """Neural models are SilverModel; LightGBM / Chronos come from tabular (same predict interface).
+
+    ``extra`` carries settings only the non-neural models use (price_range, chronos_model, rounds).
+    """
+    from . import tabular
+
+    if algorithm in tabular.NON_NEURAL:
+        return tabular.build(algorithm, lookback, n_feat, units, pred_target, horizon, **extra)
     return SilverModel(algorithm, lookback, n_feat, units, pred_target, horizon)
 
 
@@ -162,7 +170,9 @@ def load_model(path) -> tuple[SilverModel, dict]:
     # （模型檔可能來自使用者上傳或雲端備份，不能用會執行 pickle 程式碼的載入方式）
     ck = torch.load(path, map_location="cpu", weights_only=True)
     c = ck["config"]
-    m = build_model(c["algorithm"], c["lookback"], c["n_feat"], c["units"], c["pred_target"], c.get("horizon", 1))
+    extra = {k: c[k] for k in ("price_range", "chronos_model", "rounds") if k in c}
+    m = build_model(c["algorithm"], c["lookback"], c["n_feat"], c["units"], c["pred_target"], c.get("horizon", 1),
+                    **extra)
     m.load_state_dict(ck["state"])
     if c.get("multi_stats"):
         m.set_multi_stats(*c["multi_stats"])

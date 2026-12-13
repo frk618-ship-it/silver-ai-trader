@@ -140,6 +140,41 @@ def load_saved() -> tuple[SilverModel, dict, str] | None:
 CHAMPION_LABEL = "冠軍模型"
 
 
+def _score_champion(frame: pd.DataFrame, ds: Dataset, train_end: int, hold: int, horizon: int, pred_target: str,
+                    factors: dict[str, bool]) -> dict | None:
+    """Score the champion on the same holdout target dates as the challenger, with its own inputs.
+
+    The champion keeps its own lookback, factors and frozen scaling, so a challenger with a different
+    lookback (e.g. Chronos with a long context) is still compared against it instead of being promoted
+    unopposed. Both datasets end on the latest day, so the last ``hold`` samples have the same target dates.
+    Returns None when the champion cannot be loaded or solves a different problem (target or horizon).
+    """
+    path = champion_path()
+    if not path.exists():
+        return None
+    try:
+        cm, cmeta = load_model(path)
+    except Exception:  # noqa: BLE001
+        return None
+    # 預測目標或天數 H 不同就不是同一個問題（T+3 與 T+5 的命中率不能比）
+    if cm.pred_target != pred_target or cm.horizon != horizon:
+        return None
+    cf = {**config.default_factors(), **cmeta["factors"]} if cmeta.get("factors") else factors
+    cs = scalers_from_meta(cmeta)
+    # old champions without stored scaling: fit on the challenger's training segment, as before
+    fit = None if cs else int(ds.target_idx[train_end - 1]) + 1
+    try:
+        cds = build_dataset(frame, int(cm.config["lookback"]), cf, scalers=cs, fit_rows=fit)
+    except ValueError:
+        return None
+    if cds.n_features != cm.config["n_feat"] or (cmeta.get("feature_keys") and list(cmeta["feature_keys"]) != cds.feature_keys):
+        return None
+    start = len(cds.X) - hold
+    if start <= 0 or cds.dates[cds.target_idx[start]] != ds.dates[ds.target_idx[train_end]]:
+        return None
+    return score_holdout(cm, cds, start)
+
+
 def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "train_new",
         on_epoch: Callable[[int, float, TrainResult], None] | None = None,
         on_status: Callable[[str], None] | None = None,
@@ -205,9 +240,12 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
         idx = np.arange(train_end)
         train_res = train_model(model, ds, p, idx, on_epoch=on_epoch, should_stop=should_stop)
         model_source = "本次訓練"
-        say(f"訓練完成：{train_res.epochs_run} epochs、{train_res.seconds:.1f} 秒"
-            f"（{train_res.epochs_per_sec:.1f} epochs/s），最佳 loss {train_res.best_loss:.6f}"
-            + ("，早停" if train_res.stopped_early else "") + ("，使用者中止" if train_res.stopped_by_user else ""))
+        if getattr(model, "zero_shot", False):
+            say(f"{p.algorithm} 是預訓練模型，直接零樣本預測，不需要訓練（以 lookback {p.lookback} 天的白銀價格為歷史）")
+        else:
+            say(f"訓練完成：{train_res.epochs_run} epochs、{train_res.seconds:.1f} 秒"
+                f"（{train_res.epochs_per_sec:.1f} epochs/s），最佳 loss {train_res.best_loss:.6f}"
+                + ("，早停" if train_res.stopped_early else "") + ("，使用者中止" if train_res.stopped_by_user else ""))
         save_model(model, best_path(), {"params": p.to_dict(), "factors": factors, "feature_keys": ds.feature_keys,
                                         "scalers": scalers_to_meta(ds.scalers),
                                         "best_loss": train_res.best_loss})
@@ -229,15 +267,9 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
     promoted, verdict = False, ""
     if mode != "predict":
         if champ_meta and hold:
-            cm, cmeta = _try_load(champion_path(), None, ds)
-            # 預測目標或天數 H 不同就不是同一個問題（T+3 與 T+5 的命中率不能比），視為沒有冠軍
-            if cm is not None and cm.pred_target == p.pred_target and cm.horizon == model.horizon:
-                # 冠軍用它自己訓練時的正規化範圍看同一段資料（樣本與保留集位置都相同，只有尺度不同）
-                cs = scalers_from_meta(cmeta)
-                cds = build_dataset(data.frame, p.lookback, factors, scalers=cs) if cs else ds
-                champ_score = score_holdout(cm, cds, train_end)
-            else:
-                say("現任冠軍的輸入形狀、預測目標或預測天數不同，無法在同一保留集比較，視為無冠軍")
+            champ_score = _score_champion(data.frame, ds, train_end, hold, model.horizon, p.pred_target, factors)
+            if champ_score is None:
+                say("現任冠軍讀不到，或預測目標、預測天數不同，無法在同一保留集比較，視為無冠軍")
         promoted, verdict = agent.should_promote(champ_score, challenger)
         say(("🏆 晉升為新冠軍：" if promoted else "🛡️ 維持現任冠軍：") + verdict)
         if promoted:

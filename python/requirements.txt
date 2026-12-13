@@ -8,3 +8,6 @@ numpy>=1.26
 plotly>=5.22
 yfinance>=0.2.54
 requests>=2.31
+# 非神經網路挑戰者：LightGBM 梯度提升樹、Chronos 預訓練時間序列模型（權重首次使用時從 Hugging Face 下載）
+lightgbm>=4.5
+chronos-forecasting>=3.0
