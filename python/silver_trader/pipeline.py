@@ -16,7 +16,7 @@ from .dataset import Dataset, active_keys, build_dataset, build_for_training, sc
 from .market import MarketData
 from .models import SilverModel, load_model, save_model
 from .predict import direction_accuracy, factor_influence, forecast, mape, model_prices, score_holdout
-from .training import TrainResult, new_model, train_model, walk_forward_cv
+from .training import TrainResult, new_model, rolling_eval, train_model, walk_forward_cv
 
 MODES = {"train_new": "重新訓練", "train_resume": "接續訓練", "predict": "只預測（用冠軍模型）"}
 
@@ -138,6 +138,29 @@ def load_saved() -> tuple[SilverModel, dict, str] | None:
 
 
 CHAMPION_LABEL = "冠軍模型"
+
+
+def _champion_config(horizon: int, pred_target: str) -> tuple[TrainParams, dict[str, bool]] | None:
+    """The champion's training parameters and factors, if it solves the same problem (target and horizon)."""
+    path = champion_path()
+    if not path.exists():
+        return None
+    try:
+        cm, cmeta = load_model(path)
+    except Exception:  # noqa: BLE001
+        return None
+    if cm.pred_target != pred_target or cm.horizon != horizon or not cmeta.get("params"):
+        return None
+    cp = TrainParams.from_dict({**TrainParams().to_dict(), **cmeta["params"]})
+    cp.future_days = horizon
+    cf = {**config.default_factors(), **cmeta.get("factors", {})}
+    return cp, cf
+
+
+def _rolling_meta(roll: dict) -> dict:
+    """Rolling-backtest summary stored with the champion (JSON-safe: NaN → None)."""
+    clean = lambda v: None if isinstance(v, float) and not math.isfinite(v) else v  # noqa: E731
+    return {k: clean(v) for k, v in roll.items()}
 
 
 def _score_champion(frame: pd.DataFrame, ds: Dataset, train_end: int, hold: int, horizon: int, pred_target: str,
@@ -266,16 +289,27 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
     champ_score = None
     promoted, verdict = False, ""
     if mode != "predict":
-        if champ_meta and hold:
-            champ_score = _score_champion(data.frame, ds, train_end, hold, model.horizon, p.pred_target, factors)
-            if champ_score is None:
-                say("現任冠軍讀不到，或預測目標、預測天數不同，無法在同一保留集比較，視為無冠軍")
-        promoted, verdict = agent.should_promote(champ_score, challenger)
+        # ── 晉升：滾動回測＋顯著性檢定（挑戰者設定 vs 冠軍設定，同樣的目標日期區段）──
+        say("滾動回測挑戰者的設定…")
+        roll = rolling_eval(data.frame, p, factors, on_status=say, should_stop=should_stop)
+        challenger.update(roll)
+        champ_roll = None
+        champ_cfg = _champion_config(model.horizon, p.pred_target) if champ_meta else None
+        if champ_meta and champ_cfg is None:
+            say("現任冠軍讀不到，或預測目標、預測天數不同，無法比較，視為無冠軍")
+        if champ_cfg is not None:
+            if hold:
+                champ_score = _score_champion(data.frame, ds, train_end, hold, model.horizon, p.pred_target, factors)
+            say(f"滾動回測現任冠軍的設定（{champ_cfg[0].algorithm}，lookback {champ_cfg[0].lookback}）…")
+            champ_roll = rolling_eval(data.frame, champ_cfg[0], champ_cfg[1], on_status=say, should_stop=should_stop)
+            champ_score = {**(champ_score or {}), **champ_roll}
+        promoted, verdict = agent.should_promote(champ_roll, challenger)
         say(("🏆 晉升為新冠軍：" if promoted else "🛡️ 維持現任冠軍：") + verdict)
         if promoted:
             save_model(model, champion_path(), {"params": p.to_dict(), "factors": factors,
                                                 "feature_keys": ds.feature_keys,
-                                                "scalers": scalers_to_meta(ds.scalers)})
+                                                "scalers": scalers_to_meta(ds.scalers),
+                                                "rolling": _rolling_meta(roll)})
         agent.register_model({"algorithm": p.algorithm, "pred_target": p.pred_target, "lookback": p.lookback,
                               "layers": p.layers, "epochs": train_res.epochs_run if train_res else 0,
                               **challenger, "in_sample_da": da, "in_sample_mape": mp, "reason": verdict,

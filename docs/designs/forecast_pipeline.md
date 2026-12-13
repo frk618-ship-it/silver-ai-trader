@@ -72,19 +72,26 @@ claude repo「白銀 AI 訓練」workflow（手動觸發，可代替 App 訓練�
 
 ## 5. 冠軍裁決（App 或命令列訓練）
 
-1. 挑戰者在保留集上評分。現任冠軍用**它自己的 lookback、因子與存下的正規化範圍**重建資料集，
-   在同樣的保留集目標日（兩邊資料集都以最新一天結尾，取最後同樣筆數）上評分。
-   所以 lookback 或因子不同的挑戰者（例如 lookback 64 的 Chronos）仍然要和冠軍比較，不會直接上任。
-2. 冠軍讀不到，或預測目標、預測天數 H 與挑戰者不同時，無法比較，視為沒有冠軍（例如從 T+5 改成 T+3 後第一次訓練）。
-3. 晉升規則（`should_promote`）：
-   - 保留集少於 20 筆：不晉升。
-   - 沒有冠軍：挑戰者直接上任。
-   - 比較的分數：直接多日模型用 **T+H 方向命中率**（和頁面門檻同一個分數），其他模型用 T+1。
-     直接多日模型沒有 T+H 分數或 T+H 樣本少於 20 筆：不晉升。
-   - 挑戰者的方向命中率比冠軍高超過 1 個百分點：晉升。
-   - 差距在 ±1 個百分點內（含）：MAPE 較低者勝（挑戰者 MAPE 必須嚴格較低才晉升）。
-   - 落後超過 1 個百分點：不晉升。
-4. 晉升時寫 `champion.pt` 並在 SQLite `models` 表標記為冠軍。每次訓練都會覆寫 `best.pt`（不論是否晉升）。
+晉升看**滾動回測**加**顯著性檢定**，不看單一保留集：單一段 150–180 筆的命中率差 1–2 個百分點，和運氣分不開。
+
+1. **滾動回測**（`training.rolling_eval`）：最近 40% 的交易日切成 4 段目標日期。每一段都用「之前的資料」
+   重新訓練一個新模型（T+H 答案跨進該段的訓練列會被剔除，正規化範圍也只用該段之前的資料），再預測該段。
+   直接多日模型看 T+H 方向，其他模型看 T+1。分段是依日期切的，所以 lookback 或因子不同的設定也在同樣的目標日期上比較。
+2. **顯著性**：把 4 段的命中合併，和「永遠猜合併後的多數方向」做單尾二項檢定。相鄰樣本的 T+H 結果互相重疊、
+   不是獨立的，所以每 H 筆只算 1 筆有效樣本（`roll_n_eff`）。
+3. 晉升規則（`agent.should_promote`）：
+   - 有效樣本少於 30 筆：不晉升。
+   - 挑戰者的 p 值沒有小於 0.05（沒有顯著贏過猜多數）：不晉升，**即使目前沒有冠軍**。
+   - 現任冠軍的設定（它存下的參數與因子）在同樣的 4 段重新訓練、評分；它沒有顯著贏過猜多數，
+     或是舊冠軍沒有滾動回測紀錄：顯著的挑戰者直接取代。
+   - 冠軍設定也顯著：挑戰者的滾動命中率要高出超過 1 個百分點才晉升。
+4. 保留集分數照樣計算，在 App 顯示、隨匯出提供給頁面門檻使用，但不再決定晉升。
+5. 晉升時寫 `champion.pt`，meta 另存 `rolling`（滾動回測摘要）；匯出 JSON 的 `model.rolling` 帶出這份摘要（舊冠軍為 null）。
+   每次訓練都會覆寫 `best.pt`（不論是否晉升）。
+6. 代價：每次訓練多訓練 4 個（有冠軍時 8 個）模型。LSTM 約多 2–4 分鐘，BiGRU 可能多 10–20 分鐘；LightGBM、Chronos 幾秒。
+
+2026-12 用 5 年真實行情檢查（T+3，501 筆、有效 167 筆，猜多數 53.3%）：LSTM 49.9%（p = 0.84）、
+LightGBM 54.1%（p = 0.47）、Chronos 52.9%（p = 0.59），都不會晉升。
 
 ## 6. 匯出（silver-ai-trader `python -m silver_trader.export`）
 
@@ -153,7 +160,7 @@ claude repo「白銀 AI 訓練」workflow（手動觸發，可代替 App 訓練�
 | 風險 | 處理 |
 |---|---|
 | 冠軍很少更新（只在手動訓練時） | 接受。匯出的保留集分數每天以最新資料重算（樣本外），模型變差時頁面門檻會擋下 |
-| 分數不顯著（保留集約 70–180 筆，多日樣本重疊） | 門檻要求至少 20 筆、高於 50% 且高於猜多數方向；晉升規則的 1 個百分點仍偏寬鬆（接受，未改） |
+| 分數不顯著（保留集約 70–180 筆，多日樣本重疊） | 頁面門檻要求至少 20 筆、高於 50% 且高於猜多數方向；晉升改用滾動回測加二項檢定（第 5 節） |
 | 晉升看 T+1、頁面用 T+H | 已修正：直接多日模型以 T+H 方向命中率晉升，和頁面門檻一致 |
 | 正規化範圍漂移、資料洩漏 | 已修：訓練段固定範圍、隨模型存檔；超出範圍的因子列在頁面。舊模型標示 `refit` |
 | 因子清單改變 | 名稱或順序不符時匯出失敗；新增預設開啟的因子會讓舊模型無法預測，需重新訓練 |
@@ -199,6 +206,10 @@ claude repo「白銀 AI 訓練」workflow（手動觸發，可代替 App 訓練�
    `build_for_training()`、`scalers_to_meta()` / `scalers_from_meta()`、`split_holdout()`。
 4. `python/silver_trader/predict.py`：`forecast()` 的直接多日模型回傳 `min(days, horizon)` 天；
    `score_holdout()` 回傳 `holdout_da/mape/n/up`，直接多日模型另有 `holdout_da_h/n_h/up_h`（只算 T+H 已有實際價格的樣本）。
+4b. `python/silver_trader/training.py` `rolling_eval(frame, p, factors, folds=ROLL_FOLDS, test_frac=ROLL_TEST_FRAC)`：
+   回傳 `roll_da/roll_n/roll_n_eff/roll_majority/roll_p/roll_horizon/roll_folds`；`pipeline.run()` 對挑戰者與
+   `_champion_config()` 取得的冠軍設定各跑一次，`agent.should_promote(champ_roll, challenger)` 裁決；
+   `agent.binom_sf()` 是精確的二項尾端機率。
 4a. `python/silver_trader/train.py` `train(overrides, store=None, home=None, upload=True)`：還原備份到暫存目錄，
    以冠軍 meta 的參數與因子為基礎（沒有冠軍就用存下的設定），套上 `--future-days`、`--algorithm`、`--pred-target`、
    `--lookback`、`--epochs`、`--seed`，跑 `pipeline.run(…, "train_new")`（冠軍裁決同第 5 節），再備份回 silver-ai-data，印出摘要 JSON。

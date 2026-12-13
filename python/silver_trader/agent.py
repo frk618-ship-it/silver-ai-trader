@@ -48,40 +48,70 @@ def _clean(v):
 
 
 # ── 決策（純函式）──
-def _promotion_score(score: dict, horizon_first: bool) -> tuple[float | None, int, str]:
-    """(direction accuracy, sample count, label) used for promotion.
-
-    Direct multi-day models are judged on T+H, the score the consumer page
-    gates on; other models on T+1.
-    """
-    if horizon_first:
-        return score.get("holdout_da_h"), score.get("holdout_n_h") or 0, f"T+{score.get('horizon') or 'H'} 方向準確率"
-    return score.get("holdout_da"), score.get("holdout_n") or 0, "方向準確率"
+PROMOTION_ALPHA = 0.05      # one-sided significance level against "always guess the majority direction"
+MIN_EFFECTIVE_SAMPLES = 30  # rolling-backtest samples after the overlap correction
 
 
 def _finite(x) -> bool:
-    return x is not None and math.isfinite(x)
+    return x is not None and isinstance(x, (int, float)) and math.isfinite(x)
+
+
+def binom_sf(k: int, n: int, p: float) -> float:
+    """P(X >= k) for X ~ Binomial(n, p), computed exactly in log space."""
+    if n <= 0 or k <= 0:
+        return 1.0
+    if k > n:
+        return 0.0
+    if p <= 0:
+        return 0.0
+    if p >= 1:
+        return 1.0
+    terms = [math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * math.log(p) + (n - i) * math.log1p(-p)
+             for i in range(k, n + 1)]
+    m = max(terms)
+    return min(1.0, math.exp(m) * sum(math.exp(t - m) for t in terms))
+
+
+def roll_label(score: dict) -> str:
+    h = score.get("roll_horizon") or 1
+    return f"滾動回測 T+{h} 方向命中率" if h > 1 else "滾動回測方向命中率"
+
+
+def is_significant(score: dict | None, alpha: float | None = None) -> bool:
+    alpha = PROMOTION_ALPHA if alpha is None else alpha
+    return bool(score) and _finite(score.get("roll_p")) and score.get("roll_n_eff", 0) >= MIN_EFFECTIVE_SAMPLES \
+        and score["roll_p"] < alpha
 
 
 def should_promote(champion: dict | None, challenger: dict, da_margin: float = 1.0,
-                   mape_margin: float = 0.0, min_holdout: int = 20) -> tuple[bool, str]:
-    multi = "holdout_da_h" in challenger
-    cda, cn, what = _promotion_score(challenger, multi)
+                   alpha: float | None = None) -> tuple[bool, str]:
+    """Promotion on the rolling (walk-forward) backtest.
+
+    1. The challenger's rolling hit rate must beat "always guess the majority direction" with a one-sided
+       binomial test at ``alpha`` (overlapping multi-day outcomes are counted once per H samples).
+    2. If the champion's configuration, retrained on the same folds, is also significant, the challenger must
+       beat its rolling hit rate by more than ``da_margin`` points. A champion that is not significant (or has
+       no rolling score) is replaced by any significant challenger.
+    """
+    alpha = PROMOTION_ALPHA if alpha is None else alpha
+    what = roll_label(challenger)
+    cda, n_eff = challenger.get("roll_da"), challenger.get("roll_n_eff", 0)
     if not _finite(cda):
-        return False, f"挑戰者沒有有效的保留集{what}"
-    if cn < min_holdout:
-        return False, f"保留集僅 {cn} 筆，不足以判定（需 {min_holdout} 筆）"
-    hda = _promotion_score(champion, multi)[0] if champion else None
-    if not _finite(hda):
-        return True, "目前沒有冠軍模型，挑戰者直接上任"
+        return False, f"挑戰者沒有有效的{what}"
+    if n_eff < MIN_EFFECTIVE_SAMPLES:
+        return False, f"滾動回測有效樣本僅 {n_eff} 筆，不足以判定（需 {MIN_EFFECTIVE_SAMPLES} 筆）"
+    maj, pv = challenger.get("roll_majority"), challenger.get("roll_p")
+    head = f"{what} {cda:.2f}%（猜多數 {maj:.2f}%，p = {pv:.3f}，有效樣本 {n_eff}）"
+    if not is_significant(challenger, alpha):
+        return False, f"未顯著贏過猜多數方向：{head}"
+    if not is_significant(champion, alpha):
+        why = "目前沒有冠軍" if not champion else "現任冠軍的設定在同樣的滾動回測沒有顯著贏過猜多數"
+        return True, f"{why}，挑戰者顯著勝出：{head}"
+    hda = champion["roll_da"]
     d = cda - hda
     if d > da_margin:
-        return True, f"{what} {cda:.2f}% 勝過冠軍 {hda:.2f}%（+{d:.2f}）"
-    if abs(d) <= da_margin:
-        cm, gm = champion.get("holdout_mape"), challenger.get("holdout_mape")
-        if _finite(cm) and _finite(gm) and cm - gm > mape_margin:
-            return True, f"{what}相當（{cda:.2f}% vs {hda:.2f}%），但誤差較低（{gm:.2f}% < {cm:.2f}%）"
-    return False, f"未達晉升門檻（{what} {cda:.2f}% vs 冠軍 {hda:.2f}%）"
+        return True, f"{head}，勝過冠軍設定的 {hda:.2f}%（+{d:.2f}）"
+    return False, f"未達晉升門檻：{head}，冠軍設定 {hda:.2f}%（差距 {d:+.2f}，需超過 {da_margin:.0f} 個百分點）"
 
 
 def should_retrain(perf: dict, min_n: int = 10, da_floor: float = 50.0) -> tuple[bool, str]:

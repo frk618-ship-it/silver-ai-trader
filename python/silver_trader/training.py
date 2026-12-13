@@ -200,3 +200,85 @@ def walk_forward_cv(ds: Dataset, p: TrainParams, on_fold: Callable[[int, int, st
         return {"folds": [], "da": float("nan"), "mape": float("nan")}
     return {"folds": folds, "da": float(np.nanmean([f["da"] for f in folds])),
             "mape": float(np.nanmean([f["mape"] for f in folds]))}
+
+
+def _direction_hits(model: SilverModel, ds: Dataset, te: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(hit, actual_up) for the test rows: T+H for direct multi-day models (rows whose T+H is known), T+1 otherwise."""
+    from .predict import _multi_stats, model_prices
+
+    if model.pred_target == "multi":
+        H = model.horizon
+        raw, _, _ = ds.multi_targets(H, stats=(np.zeros(H), np.ones(H)))
+        te = te[~np.isnan(raw[te, -1])]
+        if not len(te):
+            return np.array([], bool), np.array([], bool)
+        mu, sd = _multi_stats(model)
+        pred = model.predict(ds.X[te])[:, -1] * sd[-1] + mu[-1]
+        act = raw[te, -1] >= 0
+        return (pred >= 0) == act, act
+    sub = ds.subset(te)
+    preds, probs = model_prices(model, sub)
+    actual = ds.denorm_price(sub.y)
+    act = actual >= sub.prev_prices
+    up = np.asarray(probs) > 0.5 if model.pred_target in ("direction", "dual") and probs is not None \
+        else np.asarray(preds) >= sub.prev_prices
+    return up == act, act
+
+
+ROLL_FOLDS = 4          # rolling-backtest blocks used for promotion
+ROLL_TEST_FRAC = 0.4    # share of the days (the most recent) covered by those blocks
+
+
+def rolling_eval(frame, p: TrainParams, factors: dict[str, bool], folds: int | None = None,
+                 test_frac: float | None = None, min_train: int = 100, on_status: Callable[[str], None] | None = None,
+                 should_stop: Callable[[], bool] | None = None) -> dict:
+    """Rolling (walk-forward) backtest of a configuration, used for promotion.
+
+    The last ``test_frac`` of the days is cut into ``folds`` blocks of target dates. For each block a fresh
+    model is trained only on samples whose targets (all H days) end before the block, with scaling fitted on
+    those days only, and scored on the block. Blocks are defined on calendar rows of ``frame``, so two
+    configurations with different lookbacks or factors are scored on the same target dates.
+
+    Overlapping multi-day outcomes are not independent, so the significance test counts one sample per H
+    (``roll_n_eff``) and compares the hit rate with "always guess the pooled majority direction".
+    """
+    from .agent import binom_sf
+    from .dataset import build_dataset
+
+    folds = ROLL_FOLDS if folds is None else folds
+    test_frac = ROLL_TEST_FRAC if test_frac is None else test_frac
+    T = len(frame)
+    H = max(1, int(p.future_days)) if p.pred_target == "multi" else 1
+    edges = np.linspace(int(T * (1 - test_frac)), T, max(1, folds) + 1).astype(int)
+    hits, ups, per = [], [], []
+    for i, (a, b) in enumerate(zip(edges[:-1], edges[1:])):
+        if should_stop and should_stop():
+            break
+        ds = build_dataset(frame, p.lookback, factors, fit_rows=int(a))
+        tr = np.where(ds.target_idx < a)[0]
+        te = np.where((ds.target_idx >= a) & (ds.target_idx < b))[0]
+        if len(tr) < min_train or not len(te):
+            continue
+        if on_status:
+            on_status(f"滾動回測第 {i + 1}/{len(edges) - 1} 段：訓練 {len(tr)} 筆，測試 "
+                      f"{frame.index[a].date()}–{frame.index[b - 1].date()}")
+        m = new_model(p, ds)
+        train_model(m, ds, p, tr, should_stop=should_stop)
+        h, u = _direction_hits(m, ds, te)
+        if not len(h):
+            continue
+        hits.append(h)
+        ups.append(u)
+        per.append({"fold": i + 1, "start": str(frame.index[a].date()), "end": str(frame.index[b - 1].date()),
+                    "n": int(len(h)), "da": float(h.mean() * 100), "up": float(u.mean() * 100)})
+    if not hits:
+        return {"roll_da": float("nan"), "roll_n": 0, "roll_n_eff": 0, "roll_majority": float("nan"),
+                "roll_p": float("nan"), "roll_horizon": H, "roll_folds": per}
+    hit, up = np.concatenate(hits), np.concatenate(ups)
+    n, k = len(hit), int(hit.sum())
+    maj = max(up.mean(), 1 - up.mean())
+    n_eff = n // H
+    k_eff = int(round(k * n_eff / n)) if n else 0
+    return {"roll_da": float(k / n * 100), "roll_n": int(n), "roll_n_eff": int(n_eff),
+            "roll_majority": float(maj * 100), "roll_p": float(binom_sf(k_eff, n_eff, maj)), "roll_horizon": H,
+            "roll_folds": per}

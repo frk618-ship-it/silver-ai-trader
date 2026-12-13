@@ -138,3 +138,56 @@ def test_chronos_forecasts_each_window_on_its_own(monkeypatch):
     monkeypatch.setitem(tabular._PIPELINES, "fake", Pipe())
     out = tabular.chronos_median("fake", np.full((3, 40), 2.0), 3)
     assert seen == {"cross_learning": False} and out.shape == (3, 3)
+
+
+def _cycle_frame(n=700, noise=0.0, seed=0):
+    """Smooth price cycles: the T+3 direction follows from the recent trend."""
+    rng = np.random.default_rng(seed)
+    idx = pd.bdate_range("2023-01-02", periods=n)
+    price = 30 * np.exp(0.15 * np.sin(np.arange(n) / 12) + np.cumsum(rng.normal(0, noise, n)))
+    d = {k: price * (1 + 0.05 * i) for i, k in enumerate(config.FACTOR_KEYS)}
+    return pd.DataFrame(d, index=idx)
+
+
+@pytest.mark.strict_promotion
+def test_rolling_backtest_finds_real_skill_and_rejects_noise():
+    from silver_trader.training import rolling_eval
+
+    p = TrainParams(algorithm="LightGBM", lookback=20, future_days=3, seed=1)
+    skill = rolling_eval(_cycle_frame(), p, config.default_factors())
+    assert skill["roll_da"] > 85 and skill["roll_p"] < 1e-6 and len(skill["roll_folds"]) == 4
+    assert agent.should_promote(None, skill)[0]
+    noise = rolling_eval(_frame(700, seed=3), p, config.default_factors())     # random walk
+    assert noise["roll_n_eff"] >= 30 and noise["roll_p"] > 0.05
+    assert not agent.should_promote(None, noise)[0]
+
+
+def test_rolling_blocks_share_target_dates_across_lookbacks():
+    from silver_trader.training import rolling_eval
+
+    f = _cycle_frame(noise=0.01)
+    a = rolling_eval(f, TrainParams(algorithm="LightGBM", lookback=10, seed=1), config.default_factors(), folds=3)
+    b = rolling_eval(f, TrainParams(algorithm="LightGBM", lookback=40, seed=1), config.default_factors(), folds=3)
+    assert [(x["start"], x["end"], x["n"]) for x in a["roll_folds"]] == [(x["start"], x["end"], x["n"]) for x in b["roll_folds"]]
+    assert a["roll_n"] == b["roll_n"] and a["roll_n_eff"] == a["roll_n"] // 3
+
+
+def test_rolling_training_never_sees_the_block(monkeypatch):
+    """Every fold trains only on samples whose T+H targets end before the block starts."""
+    from silver_trader import training
+
+    seen = []
+    real = training.train_model
+
+    def spy(model, ds, p, idx=None, **kw):
+        keep, _ = training._multi_rows(model, ds, np.asarray(idx))      # the rows actually fitted
+        seen.append((int(ds.target_idx[keep].max()) + model.horizon - 1, ds))
+        return real(model, ds, p, idx, **kw)
+
+    monkeypatch.setattr(training, "train_model", spy)
+    f = _cycle_frame(noise=0.01)
+    r = training.rolling_eval(f, TrainParams(algorithm="LightGBM", lookback=20, seed=1), config.default_factors(), folds=3)
+    for (last_target, ds), fold in zip(seen, r["roll_folds"]):
+        start = f.index.get_loc(pd.Timestamp(fold["start"]))
+        assert last_target < start                                       # every T+H label ends before the block
+        assert ds.price_scaler.max == pytest.approx(f["price"].iloc[:start].max())   # scaling: earlier rows only

@@ -174,32 +174,43 @@ def test_search_runs_mixed_targets(md):
     assert all(0 <= t.da <= 100 for t in trials) and all("預測目標" in t.row() for t in trials)
 
 
-def test_promotion_rules():
-    ok, _ = agent.should_promote(None, {"holdout_da": 55, "holdout_n": 30})
-    assert ok
-    ok, _ = agent.should_promote({"holdout_da": 55, "holdout_mape": 2}, {"holdout_da": 55.5, "holdout_n": 30, "holdout_mape": 3})
-    assert not ok
-    ok, _ = agent.should_promote({"holdout_da": 55, "holdout_mape": 3}, {"holdout_da": 55.5, "holdout_n": 30, "holdout_mape": 2})
-    assert ok
-    ok, _ = agent.should_promote(None, {"holdout_da": 60, "holdout_n": 5})
-    assert not ok
+def _roll(da, n, majority, h=3):
+    """A rolling score as rolling_eval would report it (p-value from the overlap-corrected counts)."""
+    n_eff = n // h
+    k_eff = round(da / 100 * n_eff)
+    return {"roll_da": da, "roll_n": n, "roll_n_eff": n_eff, "roll_majority": majority, "roll_horizon": h,
+            "roll_p": agent.binom_sf(k_eff, n_eff, majority / 100)}
 
 
-def test_direct_multi_day_models_are_promoted_on_t_plus_h():
-    champ = {"holdout_da": 51, "holdout_mape": 5.0, "holdout_da_h": 52, "holdout_n_h": 180, "horizon": 3}
-    # same T+1 accuracy and lower error, but worse at T+3: the page gates on T+3, so no promotion
-    worse_h = {"holdout_da": 51, "holdout_n": 186, "holdout_mape": 4.6,
-               "holdout_da_h": 43, "holdout_n_h": 180, "horizon": 3}
-    ok, why = agent.should_promote(champ, worse_h)
-    assert not ok and "T+3" in why
-    # better at T+3 by more than the margin wins even with worse T+1 and error
-    better_h = {**worse_h, "holdout_da": 45, "holdout_mape": 6.0, "holdout_da_h": 56}
-    ok, why = agent.should_promote(champ, better_h)
-    assert ok and "T+3" in why
-    # T+3 tie: lower error decides
-    tie = {**worse_h, "holdout_da_h": 52.5}
-    assert agent.should_promote(champ, tie)[0]
-    assert not agent.should_promote(champ, {**tie, "holdout_mape": 5.5})[0]
-    # too few T+H samples or no T+H score: never promoted, even without a champion
-    assert not agent.should_promote(None, {**worse_h, "holdout_n_h": 10})[0]
-    assert not agent.should_promote(None, {**worse_h, "holdout_da_h": float("nan")})[0]
+def test_binomial_tail():
+    assert agent.binom_sf(0, 10, 0.5) == 1.0
+    assert agent.binom_sf(10, 10, 0.5) == pytest.approx(0.5 ** 10)
+    assert agent.binom_sf(6, 10, 0.5) == pytest.approx(386 / 1024)
+    assert agent.binom_sf(11, 10, 0.5) == 0.0
+
+
+@pytest.mark.strict_promotion
+def test_promotion_needs_a_significant_rolling_win_over_the_majority_guess():
+    # 56% vs a 55% majority on 400 samples: not significant, so no promotion even without a champion
+    ok, why = agent.should_promote(None, _roll(56, 400, 55))
+    assert not ok and "未顯著" in why and "T+3" in why
+    # 62% vs 52% on 600 samples (200 effective): significant, takes the empty seat
+    strong = _roll(62, 600, 52)
+    ok, why = agent.should_promote(None, strong)
+    assert ok and strong["roll_p"] < 0.05
+    # too few effective samples: never
+    assert not agent.should_promote(None, _roll(80, 60, 50))[0]
+    assert not agent.should_promote(None, {**strong, "roll_da": float("nan")})[0]
+
+
+@pytest.mark.strict_promotion
+def test_promotion_against_a_champion_configuration():
+    strong = _roll(62, 600, 52)
+    # the champion's configuration is not significant on the same blocks: any significant challenger replaces it
+    ok, why = agent.should_promote(_roll(53, 600, 52), strong)
+    assert ok and "現任冠軍" in why
+    # a significant champion must be beaten by more than the margin
+    assert not agent.should_promote(_roll(61.5, 600, 52), strong)[0]
+    assert agent.should_promote(_roll(60, 600, 52), strong)[0]
+    # legacy champion without a rolling score counts as unproven
+    assert agent.should_promote({"holdout_da_h": 70}, strong)[0]

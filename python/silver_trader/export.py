@@ -61,6 +61,14 @@ def _out_of_range(md, scalers, factors: dict, config, tol: float = 0.0) -> list[
     return out
 
 
+def _rolling(r: dict | None) -> dict | None:
+    if not r:
+        return None
+    return {"da_h": _num(r.get("roll_da")), "n": r.get("roll_n"), "n_eff": r.get("roll_n_eff"),
+            "majority": _num(r.get("roll_majority")), "p_value": _num(r.get("roll_p"), 4),
+            "horizon": r.get("roll_horizon"), "folds": len(r.get("roll_folds") or [])}
+
+
 def build(days: int = 3, top: int = 8, store=None, home: Path | None = None) -> dict:
     """還原冠軍模型並產生預測；回傳可寫成 JSON 的 dict。"""
     from . import agent, config, market, pipeline, storage
@@ -116,6 +124,8 @@ def build(days: int = 3, top: int = 8, store=None, home: Path | None = None) -> 
                 "holdout_da_h": _num(ch.get("holdout_da_h")),
                 "holdout_n_h": ch.get("holdout_n_h"),
                 "holdout_up_h": _num(ch.get("holdout_up_h")),
+                # rolling (walk-forward) backtest stored when the model was promoted; None for older champions
+                "rolling": _rolling(meta.get("rolling")),
                 "algorithm": r.params.algorithm,
                 "pred_target": r.params.pred_target,
                 "pred_target_name": config.PRED_TARGETS.get(r.params.pred_target, r.params.pred_target),
