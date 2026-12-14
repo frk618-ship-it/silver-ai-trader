@@ -98,3 +98,17 @@ def test_frame_has_cot_share_columns(monkeypatch):
     assert {"cotNetPctOi", "cotNetChange4w"} <= set(f.columns)
     assert f["cotNetPctOi"].between(-100, 100).all() and np.isfinite(f["cotNetChange4w"]).all()
     assert f["cotNetPctOi"].nunique() > 1
+
+
+def test_cli_passes_history_years_and_factors(monkeypatch):
+    from silver_trader import train as train_cli
+    seen = {}
+
+    def fake_train(overrides, upload=True, factor_spec=None):
+        seen.update(overrides=overrides, upload=upload, factor_spec=factor_spec)
+        return {}
+
+    monkeypatch.setattr(train_cli, "train", fake_train)
+    assert train_cli.main(["--history-years", "3", "--factors", "+cotNetPctOi", "--no-upload"]) == 0
+    assert seen["overrides"]["history_years"] == 3.0 and seen["factor_spec"] == "+cotNetPctOi"
+    assert seen["upload"] is False and seen["overrides"]["algorithm"] is None

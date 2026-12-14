@@ -124,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--algorithm", choices=ALGORITHMS)
     ap.add_argument("--pred-target", choices=list(PRED_TARGETS))
     ap.add_argument("--lookback", type=int, help="時間窗天數（Chronos 至少 32）")
+    ap.add_argument("--history-years", type=float, help="使用資料年數（滾動回測也在這段資料內）")
     ap.add_argument("--epochs", type=int)
     ap.add_argument("--seed", type=int)
     ap.add_argument("--factors", help="因子：all = 全部；+a,-b = 以冠軍的因子為底增減；a,b = 只用這些")
@@ -131,7 +132,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     overrides = {"future_days": args.future_days, "algorithm": args.algorithm, "pred_target": args.pred_target,
-                 "lookback": args.lookback, "epochs": args.epochs, "seed": args.seed}
+                 "lookback": args.lookback, "epochs": args.epochs, "seed": args.seed,
+                 "history_years": args.history_years}
     try:
         out = train(overrides, upload=not args.no_upload, factor_spec=args.factors)
     except Exception as e:  # noqa: BLE001
