@@ -74,12 +74,14 @@ def model_prices(model: SilverModel, ds: Dataset) -> tuple[np.ndarray, np.ndarra
 class Forecast:
     prices: np.ndarray
     dir_probs: np.ndarray | None
+    direct_days: int | None = None      # multi: days output directly; later days were iterated
 
 
 def forecast(model: SilverModel, ds: Dataset, days: int) -> Forecast:
     """未來 N 個交易日。
 
-    · 多日報酬率（multi）：一次直接輸出 T+1…T+H 的累積報酬率，不遞迴。
+    · 多日報酬率（multi）：一次直接輸出 T+1…T+H 的累積報酬率。要的天數超過 H 時，把時間窗往後滑一天
+      （價格欄寫入模型自己預測的 T+k 價格，其他因子停在最新一天），再取新的 T+H 輸出，逐日延伸到 T+H+1…。
     · 其他目標：迭代式，每一步把預測價格寫回最後一列的價格特徵再往前滑動
       （其他因子停在最新一天的值，所以越往後越不可靠）。
     兩者都從「以最新一天結尾」的時間窗出發。
@@ -89,9 +91,18 @@ def forecast(model: SilverModel, ds: Dataset, days: int) -> Forecast:
     last_price = _last_price(ds)
     if t == "multi":
         mu, sd = _multi_stats(model)
+        H = model.horizon
         r = model.predict(win[None])[0] * sd + mu
-        k = min(int(days), model.horizon)
-        return Forecast(last_price * np.exp(r[:k]), None)
+        path = list(last_price * np.exp(r[:min(int(days), H)]))
+        w = win
+        for k in range(1, int(days) - H + 1):
+            # window now ends at T+k (the model's own price); its H-th output is T+k+H
+            nxt = w[-1].copy()
+            nxt[0] = float(ds.norm_price(path[k - 1]))
+            w = np.concatenate([w[1:], nxt[None]], axis=0)
+            rk = model.predict(w[None])[0] * sd + mu
+            path.append(float(path[k - 1] * np.exp(rk[H - 1])))
+        return Forecast(np.array(path, dtype=float), None, min(int(days), H))
     last_scaled = float(win[-1, 0])
     prices, probs = [], []
     for _ in range(days):

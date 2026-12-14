@@ -66,7 +66,7 @@ def test_lightgbm_trains_forecasts_and_roundtrips(tmp_path):
     out = m.predict(ds.X[:7])
     assert out.shape == (7, 3) and np.isfinite(out).all()
     fc = forecast(m, ds, 5)
-    assert len(fc.prices) == 3
+    assert len(fc.prices) == 5 and fc.direct_days == 3 and np.isfinite(fc.prices).all()   # T+4, T+5 iterated
     save_model(m, tmp_path / "m.pt", {"a": 1})
     m2, meta = load_model(tmp_path / "m.pt")          # weights_only load: boosters are stored as text
     assert meta == {"a": 1} and m2.config["algorithm"] == "LightGBM"

@@ -112,6 +112,8 @@ def build(days: int = 3, top: int = 8, store=None, home: Path | None = None) -> 
                 # direct = 一次直接輸出 T+1…T+H（多日報酬率）；recursive = 逐日遞迴推算
                 "method": "direct" if r.params.pred_target == "multi" else "recursive",
                 "horizon": len(r.future_prices),
+                # multi: T+1…T+direct_days come straight from the model, later days are iterated (None otherwise)
+                "direct_days": r.direct_days,
                 # 這次實際載入的模型是否通過晉升裁決（False = 冠軍檔讀不到，改用最近一次訓練的模型）
                 "champion": is_champion,
                 # 以下保留集分數都是「這次載入的模型」在目前資料最後 15% 上的成績。保留集永遠在模型訓練段之後，
@@ -148,7 +150,7 @@ def build(days: int = 3, top: int = 8, store=None, home: Path | None = None) -> 
                      for i, (d, p) in enumerate(zip(r.future_dates, r.future_prices))],
             "drivers": [{"name": k, "effect": round(float(v), 4)} for k, v in infl],
             # 多日模型的因子影響是對最後一天（T+H）的預測價格；其他模型是對隔日
-            "drivers_horizon": len(r.future_prices) if r.params.pred_target == "multi" else 1,
+            "drivers_horizon": (r.direct_days or len(r.future_prices)) if r.params.pred_target == "multi" else 1,
             "data_sources": {"real": sum(s.real for s in md.status), "total": len(md.status)},
         }
     finally:

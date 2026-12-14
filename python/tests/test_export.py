@@ -75,7 +75,7 @@ def test_export_multi_model(monkeypatch, tmp_path):
     storage.backup(storage.GitHubStore("tok", gh.repo), "訓練完成")
     out = export.build(days=7, store=storage.GitHubStore("tok", gh.repo), home=tmp_path / "exp")
     m = out["model"]
-    assert m["method"] == "direct" and m["horizon"] == 5 and len(out["path"]) == 5
+    assert m["method"] == "direct" and m["horizon"] == 7 and len(out["path"]) == 7 and m["direct_days"] == 5   # T+6, T+7 iterated
     assert m["holdout_da_h"] is not None and out["drivers_horizon"] == 5
     assert m["holdout_n_h"] > 0 and 0 <= m["holdout_up_h"] <= 100
     assert all(r["p_up"] is None for r in out["path"])

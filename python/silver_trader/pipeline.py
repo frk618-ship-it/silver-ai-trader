@@ -81,6 +81,7 @@ class RunResult:
     model_source: str = ""
     seconds: float = 0.0
     messages: list[str] = field(default_factory=list)
+    direct_days: int | None = None          # multi: future days output directly (later ones iterated)
 
     @property
     def t1_up(self) -> bool:
@@ -327,4 +328,4 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
                      future_probs=fc.dir_probs, last_close=data.last_close, da=da, mape=mp, influence=infl,
                      holdout_start=train_end, challenger=challenger, champion=champ_score, promoted=promoted,
                      verdict=verdict, train=train_res, cv=cv, model_source=model_source, seconds=seconds,
-                     messages=msgs)
+                     messages=msgs, direct_days=fc.direct_days)
