@@ -117,6 +117,17 @@ def _social_sentiment(prices: np.ndarray, real_score: float | None) -> np.ndarra
     return arr
 
 
+def _cot_share(cot: AuxResult) -> tuple[pd.Series | None, pd.Series | None]:
+    """Net position as % of open interest per report, and its change over the last 4 reports (points)."""
+    oi = (cot.extra or {}).get("oi") if cot.series is not None else None
+    if oi is None or len(oi) == 0:
+        return None, None
+    net = cot.series[~cot.series.index.duplicated(keep="last")]
+    oi = oi[~oi.index.duplicated(keep="last")].reindex(net.index)
+    pct = (net / oi.where(oi > 0) * 100).dropna().sort_index()
+    return pct, pct.diff(4).dropna()
+
+
 def build_frame(hist: dict[str, pd.DataFrame], cot: AuxResult, tips: AuxResult, fg: AuxResult,
                 st: AuxResult, gt: AuxResult) -> pd.DataFrame:
     si = hist["SI=F"]
@@ -145,6 +156,9 @@ def build_frame(hist: dict[str, pd.DataFrame], cot: AuxResult, tips: AuxResult, 
     f["vixRoc"] = indicators.roc(f["vixPrices"].to_numpy())
     f["tipsYield"] = _ffill_on(idx, tips.series, 0.5)
     f["cotNetPosition"] = _ffill_on(idx, cot.series, 0.0, seed_first=True)
+    pct, chg = _cot_share(cot)
+    f["cotNetPctOi"] = _ffill_on(idx, pct, 0.0, seed_first=True)
+    f["cotNetChange4w"] = _ffill_on(idx, chg, 0.0)
     f["fearGreed"] = _ffill_on(idx, fg.series, fg.extra.get("score", 50.0) if fg.real else 50.0)
     f["gtrend"] = _ffill_on(idx, gt.series, 50.0)
     slv = f["slvPrices"].to_numpy()
@@ -243,7 +257,7 @@ _SYMBOL_FACTORS = {
     "HG=F": ["copperPrices"],
 }
 SOURCE_FACTORS = {config.SYMBOLS[s]: keys for s, keys in _SYMBOL_FACTORS.items()} | {
-    "COT 籌碼": ["cotNetPosition"],
+    "COT 籌碼": ["cotNetPosition", "cotNetPctOi", "cotNetChange4w"],
     "TIPS 實質利率": ["tipsYield"],
     "Fear & Greed": ["fearGreed"],
     "StockTwits 情緒": ["socialSentiment"],

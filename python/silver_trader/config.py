@@ -60,7 +60,7 @@ FACTORS: list[Factor] = [
     Factor("vixPrices", "VIX 恐慌指數", "情緒"),
     Factor("tnxPrices", "10 年期利率 (^TNX)", "總經"),
     Factor("copperPrices", "銅期貨價格 (HG=F)", "跨市場"),
-    Factor("silverInventory", "白銀庫存代理 (SLV oz/share×1k)", "白銀"),
+    Factor("silverInventory", "SLV 每股含銀量代理 (SLV 價 ÷ 白銀價 ×1k)", "白銀"),
     Factor("goldSilverRatio", "金銀比", "跨市場"),
     Factor("cotNetPosition", "COT 管理基金淨部位", "籌碼"),
     Factor("priceROC", "白銀日報酬率 (ROC)", "技術"),
@@ -69,6 +69,9 @@ FACTORS: list[Factor] = [
     Factor("maCross", "MA Cross (MA5−MA20)", "技術"),
     Factor("macdLine", "MACD 線 (12−26 EMA)", "技術"),
     Factor("gtrend", "Google Trends「silver」", "情緒"),
+    # added later: models saved before these existed did not use them (see model_factors)
+    Factor("cotNetPctOi", "COT 管理基金淨部位 / 未平倉量 (%)", "籌碼"),
+    Factor("cotNetChange4w", "COT 淨部位占比 4 週變化 (百分點)", "籌碼"),
 ]
 FACTOR_KEYS = [f.key for f in FACTORS]
 OPTIONAL_FACTOR_KEYS = FACTOR_KEYS[1:]
@@ -116,6 +119,17 @@ class TrainParams:
 
 def default_factors() -> dict[str, bool]:
     return {k: True for k in OPTIONAL_FACTOR_KEYS}
+
+
+def model_factors(saved: dict | None) -> dict[str, bool]:
+    """Factor switches of a saved model or settings file.
+
+    Factors the saved dict does not mention were added after it was written, so the model never used them:
+    they are off (turning them on would change the model's input columns). An empty dict means all defaults.
+    """
+    if not saved:
+        return default_factors()
+    return {k: bool(saved.get(k, False)) for k in OPTIONAL_FACTOR_KEYS}
 
 
 @dataclass

@@ -217,8 +217,18 @@ class AuxResult:
     extra: dict = field(default_factory=dict)
 
 
+# COMEX silver futures; matching by name also catches "MICRO SILVER", whose rows mixed zeros into the net
+COT_SILVER_CODE = "084691"
+# Positions are as of Tuesday but published Friday 15:30 ET (Monday in holiday weeks), after the COMEX close,
+# so a report first informs the following Tuesday's close at the latest: index each report at date + 7 days.
+COT_RELEASE_LAG_DAYS = 7
+
+
 def fetch_cot() -> AuxResult:
-    """CFTC COT（Disaggregated 管理基金淨部位 → Legacy 非商業淨部位）。"""
+    """CFTC COT（Disaggregated 管理基金淨部位 → Legacy 非商業淨部位），以「可取得日」為索引。
+
+    series = 淨部位（口）；extra["oi"] = 未平倉量（口）。日期 = 報告日 + COT_RELEASE_LAG_DAYS，避免偷看未公布的資料。
+    """
     sources = [
         # 2026 年起 Disaggregated 資料集已沒有 as_of_date_form_yyyy_mm_dd 欄位，日期改用 report_date_as_yyyy_mm_dd
         ("CFTC Disaggregated（管理基金）", "https://publicreporting.cftc.gov/resource/72hh-3qpy.json",
@@ -226,26 +236,28 @@ def fetch_cot() -> AuxResult:
         ("CFTC Legacy（非商業）", "https://publicreporting.cftc.gov/resource/6dca-aqww.json",
          "report_date_as_yyyy_mm_dd", "noncomm_positions_long_all", "noncomm_positions_short_all"),
     ]
-    wheres = [
-        "upper(market_and_exchange_names) like '%SILVER%COMMODITY%EXCHANGE%INC%'",
-        "upper(market_and_exchange_names) like '%SILVER%'",
-    ]
     errors = []
+    lag = pd.Timedelta(days=COT_RELEASE_LAG_DAYS)
     for label, base, dcol, lcol, scol in sources:
-        for w in wheres:
-            q = urlencode({"$select": f"{dcol},{lcol},{scol}", "$where": w, "$order": f"{dcol} DESC", "$limit": 400})
-            try:
-                rows = http_get(f"{base}?{q}", timeout=15).json()
-                recs = {}
-                for r in rows:
-                    d, lg, sh = r.get(dcol), r.get(lcol), r.get(scol)
-                    if d and lg is not None and sh is not None:
-                        recs[pd.Timestamp(str(d)[:10])] = float(lg) - float(sh)
-                if recs:
-                    s = pd.Series(recs).sort_index()
-                    return AuxResult(s, label, True, f"{len(s)} 筆，最新 {s.index[-1].date()}")
-            except Exception as e:  # noqa: BLE001
-                errors.append(f"{label}: {e}")
+        q = urlencode({"$select": f"{dcol},{lcol},{scol},open_interest_all",
+                       "$where": f"cftc_contract_market_code='{COT_SILVER_CODE}'", "$order": f"{dcol} DESC", "$limit": 500})
+        try:
+            rows = http_get(f"{base}?{q}", timeout=15).json()
+            net, oi = {}, {}
+            for r in rows:
+                d, lg, sh = r.get(dcol), r.get(lcol), r.get(scol)
+                if d and lg is not None and sh is not None:
+                    day = pd.Timestamp(str(d)[:10]) + lag
+                    net[day] = float(lg) - float(sh)
+                    if r.get("open_interest_all") is not None:
+                        oi[day] = float(r["open_interest_all"])
+            if net:
+                s = pd.Series(net).sort_index()
+                o = pd.Series(oi).sort_index() if oi else None
+                return AuxResult(s, label, True, f"{len(s)} 筆，最新報告 {(s.index[-1] - lag).date()}",
+                                 extra={"oi": o})
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{label}: {e}")
     return AuxResult(None, "無", False, "；".join(errors[-2:]))
 
 

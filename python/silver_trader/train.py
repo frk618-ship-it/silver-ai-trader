@@ -26,8 +26,37 @@ def _clean(v):
     return None if isinstance(v, float) and not math.isfinite(v) else v
 
 
-def train(overrides: dict, store=None, home: Path | None = None, upload: bool = True) -> dict:
-    """訓練並（預設）備份；回傳摘要。"""
+def apply_factor_spec(factors: dict[str, bool], spec: str | None) -> dict[str, bool]:
+    """Apply a --factors spec to the base factor switches.
+
+    "all" turns every factor on; "+a,-b" adds / removes factors from the base; "a,b" (no signs) uses exactly
+    those. Unknown keys raise ValueError.
+    """
+    from . import config
+
+    if not spec or not spec.strip():
+        return dict(factors)
+    items = [t.strip() for t in spec.split(",") if t.strip()]
+    if items == ["all"]:
+        return {k: True for k in config.OPTIONAL_FACTOR_KEYS}
+    names = [t.lstrip("+-") for t in items]
+    unknown = [n for n in names if n not in config.OPTIONAL_FACTOR_KEYS]
+    if unknown:
+        raise ValueError(f"未知的因子：{', '.join(unknown)}（可用：{', '.join(config.OPTIONAL_FACTOR_KEYS)}）")
+    signed = [t[0] in "+-" for t in items]
+    if any(signed) and not all(signed):
+        raise ValueError("--factors 不能混用「+/-」與不帶符號的寫法")
+    if not any(signed):
+        return {k: k in names for k in config.OPTIONAL_FACTOR_KEYS}
+    out = {k: bool(factors.get(k, False)) for k in config.OPTIONAL_FACTOR_KEYS}
+    for t, n in zip(items, names):
+        out[n] = t[0] == "+"
+    return out
+
+
+def train(overrides: dict, store=None, home: Path | None = None, upload: bool = True,
+          factor_spec: str | None = None) -> dict:
+    """訓練並（預設）備份；回傳摘要。factor_spec 見 apply_factor_spec。"""
     from . import config, market, pipeline, storage
     from .config import TrainParams
     from .export import _store
@@ -48,11 +77,13 @@ def train(overrides: dict, store=None, home: Path | None = None, upload: bool = 
             try:
                 _, meta = load_model(pipeline.champion_path())
                 base = TrainParams.from_dict({**base.to_dict(), **meta.get("params", {})})
-                factors = {**config.default_factors(), **meta.get("factors", {})}
+                factors = config.model_factors(meta.get("factors"))
                 basis = "現任冠軍"
             except Exception:  # noqa: BLE001
                 pass
         p = TrainParams.from_dict({**base.to_dict(), **{k: v for k, v in overrides.items() if v is not None}})
+        factors = apply_factor_spec(factors, factor_spec)
+        print(f"因子（{basis}{'＋命令列' if factor_spec else ''}）：{', '.join(k for k, v in factors.items() if v)}", flush=True)
 
         md = market.load_market()
         r = pipeline.run(md, p, factors, "train_new", on_status=lambda m: print(m, flush=True))
@@ -67,6 +98,7 @@ def train(overrides: dict, store=None, home: Path | None = None, upload: bool = 
             "basis": basis,
             "params": p.to_dict(),
             "n_factors": sum(factors.values()) + 1,
+            "factors": [k for k, v in factors.items() if v],
             "promoted": r.promoted,
             "verdict": r.verdict,
             "challenger": {k: _clean(v) for k, v in ch.items()},
@@ -94,13 +126,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lookback", type=int, help="時間窗天數（Chronos 至少 32）")
     ap.add_argument("--epochs", type=int)
     ap.add_argument("--seed", type=int)
+    ap.add_argument("--factors", help="因子：all = 全部；+a,-b = 以冠軍的因子為底增減；a,b = 只用這些")
     ap.add_argument("--no-upload", action="store_true", help="只訓練，不備份")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     overrides = {"future_days": args.future_days, "algorithm": args.algorithm, "pred_target": args.pred_target,
                  "lookback": args.lookback, "epochs": args.epochs, "seed": args.seed}
     try:
-        out = train(overrides, upload=not args.no_upload)
+        out = train(overrides, upload=not args.no_upload, factor_spec=args.factors)
     except Exception as e:  # noqa: BLE001
         print(f"訓練失敗：{e}", file=sys.stderr)
         return 1

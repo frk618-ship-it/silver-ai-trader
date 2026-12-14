@@ -75,9 +75,16 @@ Python 版在伺服器上抓資料，**沒有瀏覽器 CORS 的限制**，不需
 
 ## 🏋️ 命令列訓練（不開 App）
 
-`python -m silver_trader.train --future-days 3` 的流程：從備份 repo 還原 → 以現任冠軍的參數與因子為底（命令列可覆寫
-`--future-days`、`--algorithm`、`--pred-target`、`--epochs`、`--seed`）→ 抓最新行情重新訓練 → 冠軍裁決 → 存回設定並備份。
-預測目標或天數 H 和現任冠軍不同時，兩者無法比較，新模型直接上任（之後由貴金屬預警頁的命中率門檻把關）。
+`python -m silver_trader.train --future-days 5` 的流程：從備份 repo 還原 → 以現任冠軍的參數與因子為底（命令列可覆寫
+`--future-days`、`--algorithm`、`--pred-target`、`--lookback`、`--factors`、`--epochs`、`--seed`）→ 抓最新行情重新訓練 →
+冠軍裁決 → 存回設定並備份。預測目標或天數 H 和現任冠軍不同時，兩者無法比較，新模型只要滾動回測顯著贏過「猜多數方向」就上任。
+
+`--factors` 的寫法：`all` = 全部因子；`+cotNetPctOi,+cotNetChange4w,-gtrend` = 在冠軍的因子上增減；
+`cotNetPosition,goldPrices` = 只用這些（價格永遠是第 0 欄）。後來才加入的因子，舊模型沒有用過，載入舊模型時一律視為關閉。
+
+**COT 籌碼因子**：CFTC 的 COT 是週二的部位、週五收盤後才公布，所以每筆報告的日期一律往後推 7 天（下週二）才開始使用，
+避免偷看未公布的資料；只取 COMEX 白銀期貨（合約代碼 084691），不含微型白銀。`cotNetPosition` = 管理基金淨部位（口）、
+`cotNetPctOi` = 淨部位占未平倉量的百分比、`cotNetChange4w` = 該百分比 4 週的變化。
 
 需要可**寫入**備份 repo 的 token（`SILVER_DATA_TOKEN`，Contents: Read and write）。靶材新聞網站 repo 的
 「白銀 AI 訓練」workflow 就是執行這個指令。

@@ -507,7 +507,7 @@ def tab_backtest():
         return
     m, meta = load_model(path)
     mp = TrainParams.from_dict(meta.get("params", {}))
-    factors = {**config.default_factors(), **meta.get("factors", {})}
+    factors = config.model_factors(meta.get("factors"))
     ds = build_dataset(ss.md.recent(mp.history_years).frame, mp.lookback, factors, scalers=scalers_from_meta(meta))
     try:
         bt = run_backtest(m, ds, BacktestConfig(ratio, cap, lev, pos, fee, slip, thr, short))

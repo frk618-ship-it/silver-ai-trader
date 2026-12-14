@@ -52,7 +52,8 @@ def install(monkeypatch=None, *, quote_ok=True, quote_age_h=0.2, history_ok=True
             d = pd.date_range(end=pd.Timestamp.now(), periods=150, freq="W-TUE")
             return FakeResp(json.dumps([{"report_date_as_yyyy_mm_dd": x.strftime("%Y-%m-%dT00:00:00"),
                                          "m_money_positions_long_all": str(40000 + i * 50),
-                                         "m_money_positions_short_all": "20000"} for i, x in enumerate(d)]))
+                                         "m_money_positions_short_all": "20000",
+                                         "open_interest_all": str(150000 + (i % 7) * 1000)} for i, x in enumerate(d)]))
         if "treasury.gov" in url:
             y = url.split("=")[-1]
             blocks = "".join(f"<m:properties><d:NEW_DATE m:type=\"Edm.DateTime\">{y}-{m:02d}-15T00:00:00</d:NEW_DATE>"

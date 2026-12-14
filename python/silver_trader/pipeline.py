@@ -153,7 +153,7 @@ def _champion_config(horizon: int, pred_target: str) -> tuple[TrainParams, dict[
         return None
     cp = TrainParams.from_dict({**TrainParams().to_dict(), **cmeta["params"]})
     cp.future_days = horizon
-    cf = {**config.default_factors(), **cmeta.get("factors", {})}
+    cf = config.model_factors(cmeta.get("factors"))
     return cp, cf
 
 
@@ -182,7 +182,7 @@ def _score_champion(frame: pd.DataFrame, ds: Dataset, train_end: int, hold: int,
     # 預測目標或天數 H 不同就不是同一個問題（T+3 與 T+5 的命中率不能比）
     if cm.pred_target != pred_target or cm.horizon != horizon:
         return None
-    cf = {**config.default_factors(), **cmeta["factors"]} if cmeta.get("factors") else factors
+    cf = config.model_factors(cmeta["factors"]) if cmeta.get("factors") else factors
     cs = scalers_from_meta(cmeta)
     # old champions without stored scaling: fit on the challenger's training segment, as before
     fit = None if cs else int(ds.target_idx[train_end - 1]) + 1
@@ -224,7 +224,7 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
         mp_.future_days, mp_.history_years = p.future_days, p.history_years
         preloaded = (m, meta, mp_)
         model, meta, p = preloaded
-        factors = {**config.default_factors(), **meta.get("factors", {})}
+        factors = config.model_factors(meta.get("factors"))
         say(f"使用{model_source}（{p.algorithm}，{config.PRED_TARGETS.get(p.pred_target, p.pred_target)}，lookback {p.lookback}）")
 
     frozen = None
