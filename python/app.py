@@ -290,13 +290,16 @@ def tab_overview():
                       help=f"模型直接預測 {H} 個交易日後的漲跌，在保留集上的命中率（{r.challenger.get('holdout_n_h', 0)} 筆）")
         else:
             m4.metric("交叉驗證 DA", ui.fmt_pct(r.cv["da"]) if r.cv else "—", help="只有選擇「時序交叉驗證」時才會計算")
-        rd = r.challenger.get("roll_da")
-        if rd is not None and math.isfinite(rd):
-            cr = (r.champion or {}).get("roll_da")
-            st.caption(f"📈 晉升依據：{agent.roll_label(r.challenger)} {rd:.1f}%（{r.challenger['roll_n']} 筆、"
-                       f"{len(r.challenger.get('roll_folds', []))} 段），猜多數 {r.challenger['roll_majority']:.1f}%，"
-                       f"顯著性 p = {r.challenger['roll_p']:.3f}（需 < {agent.PROMOTION_ALPHA}）"
-                       + (f"；冠軍設定 {cr:.1f}%（p = {r.champion['roll_p']:.3f}）" if cr is not None and math.isfinite(cr) else ""))
+        rm = r.challenger.get("roll_mape")
+        if rm is not None and math.isfinite(rm):
+            c = r.challenger
+            cm = (r.champion or {}).get("roll_mape")
+            st.caption(f"📈 晉升依據：{agent.price_label(c)} MAPE {rm:.2f}%（{c['roll_n']} 筆、"
+                       f"{len(c.get('roll_folds', []))} 段），「價格不變」{c['roll_naive_mape']:.2f}%，"
+                       f"顯著性 p = {c['roll_mape_p']:.3f}（需 < {agent.PROMOTION_ALPHA}）；"
+                       f"方向命中率 {c['roll_da']:.1f}%（猜多數 {c['roll_majority']:.1f}%）"
+                       + (f"；冠軍設定 MAPE {cm:.2f}%（p = {r.champion['roll_mape_p']:.3f}）"
+                          if cm is not None and math.isfinite(cm) else ""))
         badge = "🏆 已晉升為冠軍" if r.promoted else ("🛡️ 未晉升" if r.mode != "predict" else f"📦 {r.model_source}")
         st.caption(f"{badge}　{r.verdict}　·　{r.params.algorithm} · {config.PRED_TARGETS[r.params.pred_target]} · "
                    f"lookback {r.params.lookback} · {sum(r.factors.values()) + 1} 個因子 · 用時 {r.seconds:.1f} 秒")

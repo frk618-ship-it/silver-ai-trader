@@ -290,7 +290,7 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
     champ_score = None
     promoted, verdict = False, ""
     if mode != "predict":
-        # ── 晉升：滾動回測＋顯著性檢定（挑戰者設定 vs 冠軍設定，同樣的目標日期區段）──
+        # ── 晉升：滾動回測的價格誤差 vs「價格不變」（Diebold-Mariano 檢定；挑戰者設定 vs 冠軍設定，同樣的目標日期區段）──
         say("滾動回測挑戰者的設定…")
         roll = rolling_eval(data.frame, p, factors, on_status=say, should_stop=should_stop)
         challenger.update(roll)

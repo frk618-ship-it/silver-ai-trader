@@ -66,6 +66,9 @@ def _rolling(r: dict | None) -> dict | None:
         return None
     return {"da_h": _num(r.get("roll_da")), "n": r.get("roll_n"), "n_eff": r.get("roll_n_eff"),
             "majority": _num(r.get("roll_majority")), "p_value": _num(r.get("roll_p"), 4),
+            # price accuracy (the promotion rule): T+H MAPE vs "price unchanged", one-sided Diebold-Mariano p
+            "mape": _num(r.get("roll_mape"), 4), "naive_mape": _num(r.get("roll_naive_mape"), 4),
+            "mape_p": _num(r.get("roll_mape_p"), 4),
             "horizon": r.get("roll_horizon"), "folds": len(r.get("roll_folds") or [])}
 
 

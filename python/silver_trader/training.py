@@ -202,27 +202,38 @@ def walk_forward_cv(ds: Dataset, p: TrainParams, on_fold: Callable[[int, int, st
             "mape": float(np.nanmean([f["mape"] for f in folds]))}
 
 
-def _direction_hits(model: SilverModel, ds: Dataset, te: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(hit, actual_up) for the test rows: T+H for direct multi-day models (rows whose T+H is known), T+1 otherwise."""
+def _fold_scores(model: SilverModel, ds: Dataset, te: np.ndarray) -> dict[str, np.ndarray]:
+    """Per test row: direction hit, actual up, and absolute % price error of the model and of "price unchanged".
+
+    Scored at T+H for direct multi-day models (rows whose T+H is known), T+1 otherwise.
+    """
     from .predict import _multi_stats, model_prices
 
+    empty = {"hit": np.array([], bool), "up": np.array([], bool), "ape": np.array([]), "ape_naive": np.array([])}
     if model.pred_target == "multi":
         H = model.horizon
         raw, _, _ = ds.multi_targets(H, stats=(np.zeros(H), np.ones(H)))
         te = te[~np.isnan(raw[te, -1])]
         if not len(te):
-            return np.array([], bool), np.array([], bool)
+            return empty
         mu, sd = _multi_stats(model)
         pred = model.predict(ds.X[te])[:, -1] * sd[-1] + mu[-1]
-        act = raw[te, -1] >= 0
-        return (pred >= 0) == act, act
+        act = raw[te, -1]
+        # prices relative to the base close: actual = e^act, model = e^pred, unchanged = 1
+        ape = np.abs(np.exp(pred - act) - 1) * 100
+        ape_naive = np.abs(np.exp(-act) - 1) * 100
+        return {"hit": (pred >= 0) == (act >= 0), "up": act >= 0, "ape": ape, "ape_naive": ape_naive}
     sub = ds.subset(te)
     preds, probs = model_prices(model, sub)
-    actual = ds.denorm_price(sub.y)
-    act = actual >= sub.prev_prices
+    actual = np.asarray(ds.denorm_price(sub.y), float)
+    prev = np.asarray(sub.prev_prices, float)
+    act = actual >= prev
     up = np.asarray(probs) > 0.5 if model.pred_target in ("direction", "dual") and probs is not None \
-        else np.asarray(preds) >= sub.prev_prices
-    return up == act, act
+        else np.asarray(preds) >= prev
+    ok = actual != 0
+    ape = np.where(ok, np.abs(np.asarray(preds, float) - actual) / np.where(ok, actual, 1) * 100, np.nan)
+    ape_naive = np.where(ok, np.abs(prev - actual) / np.where(ok, actual, 1) * 100, np.nan)
+    return {"hit": up == act, "up": act, "ape": ape, "ape_naive": ape_naive}
 
 
 ROLL_FOLDS = 4          # rolling-backtest blocks used for promotion
@@ -239,10 +250,12 @@ def rolling_eval(frame, p: TrainParams, factors: dict[str, bool], folds: int | N
     those days only, and scored on the block. Blocks are defined on calendar rows of ``frame``, so two
     configurations with different lookbacks or factors are scored on the same target dates.
 
-    Overlapping multi-day outcomes are not independent, so the significance test counts one sample per H
-    (``roll_n_eff``) and compares the hit rate with "always guess the pooled majority direction".
+    Promotion uses price accuracy: the T+H absolute percentage error (``roll_mape``) against "the price stays
+    unchanged" (``roll_naive_mape``), with a one-sided Diebold-Mariano test (``roll_mape_p``, Newey-West
+    variance over H-1 lags because overlapping multi-day outcomes are not independent). The direction hit rate
+    against "always guess the pooled majority direction" is still reported (one sample per H, ``roll_n_eff``).
     """
-    from .agent import binom_sf
+    from .agent import binom_sf, dm_pvalue
     from .dataset import build_dataset
 
     folds = ROLL_FOLDS if folds is None else folds
@@ -250,7 +263,7 @@ def rolling_eval(frame, p: TrainParams, factors: dict[str, bool], folds: int | N
     T = len(frame)
     H = max(1, int(p.future_days)) if p.pred_target == "multi" else 1
     edges = np.linspace(int(T * (1 - test_frac)), T, max(1, folds) + 1).astype(int)
-    hits, ups, per = [], [], []
+    hits, ups, apes, naives, per = [], [], [], [], []
     for i, (a, b) in enumerate(zip(edges[:-1], edges[1:])):
         if should_stop and should_stop():
             break
@@ -264,21 +277,31 @@ def rolling_eval(frame, p: TrainParams, factors: dict[str, bool], folds: int | N
                       f"{frame.index[a].date()}–{frame.index[b - 1].date()}")
         m = new_model(p, ds)
         train_model(m, ds, p, tr, should_stop=should_stop)
-        h, u = _direction_hits(m, ds, te)
+        sc = _fold_scores(m, ds, te)
+        h, u = sc["hit"], sc["up"]
         if not len(h):
             continue
         hits.append(h)
         ups.append(u)
+        apes.append(sc["ape"])
+        naives.append(sc["ape_naive"])
         per.append({"fold": i + 1, "start": str(frame.index[a].date()), "end": str(frame.index[b - 1].date()),
-                    "n": int(len(h)), "da": float(h.mean() * 100), "up": float(u.mean() * 100)})
+                    "n": int(len(h)), "da": float(h.mean() * 100), "up": float(u.mean() * 100),
+                    "mape": float(np.nanmean(sc["ape"])), "naive_mape": float(np.nanmean(sc["ape_naive"]))})
     if not hits:
         return {"roll_da": float("nan"), "roll_n": 0, "roll_n_eff": 0, "roll_majority": float("nan"),
-                "roll_p": float("nan"), "roll_horizon": H, "roll_folds": per}
+                "roll_p": float("nan"), "roll_mape": float("nan"), "roll_naive_mape": float("nan"),
+                "roll_mape_p": float("nan"), "roll_horizon": H, "roll_folds": per}
     hit, up = np.concatenate(hits), np.concatenate(ups)
     n, k = len(hit), int(hit.sum())
     maj = max(up.mean(), 1 - up.mean())
     n_eff = n // H
     k_eff = int(round(k * n_eff / n)) if n else 0
+    ape, naive = np.concatenate(apes), np.concatenate(naives)
+    ok = np.isfinite(ape) & np.isfinite(naive)
+    ape, naive = ape[ok], naive[ok]
     return {"roll_da": float(k / n * 100), "roll_n": int(n), "roll_n_eff": int(n_eff),
-            "roll_majority": float(maj * 100), "roll_p": float(binom_sf(k_eff, n_eff, maj)), "roll_horizon": H,
-            "roll_folds": per}
+            "roll_majority": float(maj * 100), "roll_p": float(binom_sf(k_eff, n_eff, maj)),
+            "roll_mape": float(ape.mean()) if len(ape) else float("nan"),
+            "roll_naive_mape": float(naive.mean()) if len(naive) else float("nan"),
+            "roll_mape_p": dm_pvalue(ape - naive, H), "roll_horizon": H, "roll_folds": per}

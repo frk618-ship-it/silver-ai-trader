@@ -156,9 +156,12 @@ def test_rolling_backtest_finds_real_skill_and_rejects_noise():
     p = TrainParams(algorithm="LightGBM", lookback=20, future_days=3, seed=1)
     skill = rolling_eval(_cycle_frame(), p, config.default_factors())
     assert skill["roll_da"] > 85 and skill["roll_p"] < 1e-6 and len(skill["roll_folds"]) == 4
+    # promotion is on price: the model's T+3 error is well below "price unchanged"
+    assert skill["roll_mape"] < 0.7 * skill["roll_naive_mape"] and skill["roll_mape_p"] < 1e-3
+    assert all("mape" in f and "naive_mape" in f for f in skill["roll_folds"])
     assert agent.should_promote(None, skill)[0]
     noise = rolling_eval(_frame(700, seed=3), p, config.default_factors())     # random walk
-    assert noise["roll_n_eff"] >= 30 and noise["roll_p"] > 0.05
+    assert noise["roll_n_eff"] >= 30 and noise["roll_p"] > 0.05 and noise["roll_mape_p"] > 0.05
     assert not agent.should_promote(None, noise)[0]
 
 
