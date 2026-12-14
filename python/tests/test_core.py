@@ -174,10 +174,12 @@ def test_search_runs_mixed_targets(md):
     assert all(0 <= t.da <= 100 for t in trials) and all("預測目標" in t.row() for t in trials)
 
 
-def _roll(mape, naive, p, n=600, h=3, da=55.0, majority=52.0):
-    """A rolling score as rolling_eval would report it (price-error p-value given directly)."""
-    return {"roll_mape": mape, "roll_naive_mape": naive, "roll_mape_p": p, "roll_n": n, "roll_n_eff": n // h,
-            "roll_horizon": h, "roll_da": da, "roll_majority": majority, "roll_p": 0.5}
+def _roll(da, n, majority, h=3):
+    """A rolling score as rolling_eval would report it (p-value from the overlap-corrected counts)."""
+    n_eff = n // h
+    k_eff = round(da / 100 * n_eff)
+    return {"roll_da": da, "roll_n": n, "roll_n_eff": n_eff, "roll_majority": majority, "roll_horizon": h,
+            "roll_p": agent.binom_sf(k_eff, n_eff, majority / 100)}
 
 
 def test_binomial_tail():
@@ -187,41 +189,28 @@ def test_binomial_tail():
     assert agent.binom_sf(11, 10, 0.5) == 0.0
 
 
-def test_diebold_mariano_pvalue():
-    rng = np.random.default_rng(0)
-    better = rng.normal(-0.3, 1, 600)          # model error consistently below the baseline's
-    assert agent.dm_pvalue(better, 3) < 0.01
-    assert agent.dm_pvalue(-better, 3) > 0.99
-    noise = rng.normal(0, 1, 600)
-    assert 0.05 < agent.dm_pvalue(noise, 1) < 0.95
-    # overlap (H > 1) widens the variance of autocorrelated differences: a weaker p-value than with H = 1
-    smooth = np.convolve(rng.normal(-0.08, 1, 602), np.ones(3) / 3, mode="valid")
-    assert agent.dm_pvalue(smooth, 3) > agent.dm_pvalue(smooth, 1)
-    assert np.isnan(agent.dm_pvalue([1.0], 3)) and agent.dm_pvalue([-1.0, -1.0], 1) == 0.0
-
-
 @pytest.mark.strict_promotion
-def test_promotion_needs_a_significantly_smaller_price_error_than_no_change():
-    # smaller error than "price unchanged" but not significant: no promotion even without a champion
-    ok, why = agent.should_promote(None, _roll(2.40, 2.45, 0.30))
-    assert not ok and "未顯著" in why and "T+3" in why and "MAPE 2.40%" in why
-    strong = _roll(2.20, 2.45, 0.01)
+def test_promotion_needs_a_significant_rolling_win_over_the_majority_guess():
+    # 56% vs a 55% majority on 400 samples: not significant, so no promotion even without a champion
+    ok, why = agent.should_promote(None, _roll(56, 400, 55))
+    assert not ok and "未顯著" in why and "T+3" in why
+    # 62% vs 52% on 600 samples (200 effective): significant, takes the empty seat
+    strong = _roll(62, 600, 52)
     ok, why = agent.should_promote(None, strong)
-    assert ok and "方向命中率" in why             # direction is still reported
-    # too few effective samples, or no valid error: never
-    assert not agent.should_promote(None, _roll(1.0, 2.45, 0.0001, n=60))[0]
-    assert not agent.should_promote(None, {**strong, "roll_mape": float("nan")})[0]
+    assert ok and strong["roll_p"] < 0.05
+    # too few effective samples: never
+    assert not agent.should_promote(None, _roll(80, 60, 50))[0]
+    assert not agent.should_promote(None, {**strong, "roll_da": float("nan")})[0]
 
 
 @pytest.mark.strict_promotion
 def test_promotion_against_a_champion_configuration():
-    strong = _roll(2.20, 2.45, 0.01)
+    strong = _roll(62, 600, 52)
     # the champion's configuration is not significant on the same blocks: any significant challenger replaces it
-    ok, why = agent.should_promote(_roll(2.30, 2.45, 0.2), strong)
+    ok, why = agent.should_promote(_roll(53, 600, 52), strong)
     assert ok and "現任冠軍" in why
-    # a significant champion must be beaten on price error
-    assert not agent.should_promote(_roll(2.10, 2.45, 0.001), strong)[0]
-    assert agent.should_promote(_roll(2.25, 2.45, 0.03), strong)[0]
-    # champions promoted under the direction rule (no price score) or legacy ones count as unproven
-    assert agent.should_promote({"roll_da": 70, "roll_p": 0.001, "roll_n_eff": 200}, strong)[0]
+    # a significant champion must be beaten by more than the margin
+    assert not agent.should_promote(_roll(61.5, 600, 52), strong)[0]
+    assert agent.should_promote(_roll(60, 600, 52), strong)[0]
+    # legacy champion without a rolling score counts as unproven
     assert agent.should_promote({"holdout_da_h": 70}, strong)[0]

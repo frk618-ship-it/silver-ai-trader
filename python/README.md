@@ -77,7 +77,7 @@ Python 版在伺服器上抓資料，**沒有瀏覽器 CORS 的限制**，不需
 
 `python -m silver_trader.train --future-days 5` 的流程：從備份 repo 還原 → 以現任冠軍的參數與因子為底（命令列可覆寫
 `--future-days`、`--algorithm`、`--pred-target`、`--lookback`、`--factors`、`--history-years`、`--epochs`、`--seed`）→ 抓最新行情重新訓練 →
-冠軍裁決 → 存回設定並備份。預測目標或天數 H 和現任冠軍不同時，兩者無法比較，新模型只要滾動回測的價格誤差（T+H MAPE）顯著小於「價格不變」就上任。晉升看價格準確度：滾動回測 MAPE 要以單尾 Diebold-Mariano 檢定顯著小於「價格不變」（p < 0.05）；冠軍設定也顯著時，挑戰者的 MAPE 還要比它小。方向命中率只供參考。
+冠軍裁決 → 存回設定並備份。預測目標或天數 H 和現任冠軍不同時，兩者無法比較，新模型只要滾動回測顯著贏過「猜多數方向」就上任。
 
 `--factors` 的寫法：`all` = 全部因子；`+cotNetPctOi,+cotNetChange4w,-gtrend` = 在冠軍的因子上增減；
 `cotNetPosition,goldPrices` = 只用這些（價格永遠是第 0 欄）。後來才加入的因子，舊模型沒有用過，載入舊模型時一律視為關閉。

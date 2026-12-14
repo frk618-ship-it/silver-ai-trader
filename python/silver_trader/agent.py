@@ -48,7 +48,7 @@ def _clean(v):
 
 
 # ── 決策（純函式）──
-PROMOTION_ALPHA = 0.05      # one-sided significance level against "the price stays unchanged"
+PROMOTION_ALPHA = 0.05      # one-sided significance level against "always guess the majority direction"
 MIN_EFFECTIVE_SAMPLES = 30  # rolling-backtest samples after the overlap correction
 
 
@@ -72,44 +72,6 @@ def binom_sf(k: int, n: int, p: float) -> float:
     return min(1.0, math.exp(m) * sum(math.exp(t - m) for t in terms))
 
 
-def dm_pvalue(d, horizon: int = 1) -> float:
-    """One-sided Diebold-Mariano p-value that the mean loss difference ``d`` (model − baseline) is below 0.
-
-    Uses a Newey-West (Bartlett) long-run variance with ``horizon − 1`` lags, since errors of overlapping
-    H-day forecasts are autocorrelated, and the normal approximation.
-    """
-    import numpy as np
-
-    d = np.asarray(d, float)
-    d = d[np.isfinite(d)]
-    n = len(d)
-    if n < 2:
-        return float("nan")
-    m = float(d.mean())
-    e = d - m
-    var = float(e @ e) / n
-    for k in range(1, max(1, int(horizon))):
-        if k >= n:
-            break
-        var += 2 * (1 - k / horizon) * float(e[k:] @ e[:-k]) / n
-    if var <= 0:
-        return 0.0 if m < 0 else 1.0
-    t = m / math.sqrt(var / n)
-    return float(0.5 * math.erfc(-t / math.sqrt(2)))
-
-
-def price_label(score: dict) -> str:
-    h = score.get("roll_horizon") or 1
-    return f"滾動回測 T+{h} 價格誤差" if h > 1 else "滾動回測價格誤差"
-
-
-def is_price_significant(score: dict | None, alpha: float | None = None) -> bool:
-    """Rolling T+H price error significantly below "the price stays unchanged" (p < alpha < 0.5 implies lower)."""
-    alpha = PROMOTION_ALPHA if alpha is None else alpha
-    return bool(score) and _finite(score.get("roll_mape_p")) and _finite(score.get("roll_mape")) \
-        and score.get("roll_n_eff", 0) >= MIN_EFFECTIVE_SAMPLES and score["roll_mape_p"] < alpha
-
-
 def roll_label(score: dict) -> str:
     h = score.get("roll_horizon") or 1
     return f"滾動回測 T+{h} 方向命中率" if h > 1 else "滾動回測方向命中率"
@@ -121,37 +83,35 @@ def is_significant(score: dict | None, alpha: float | None = None) -> bool:
         and score["roll_p"] < alpha
 
 
-def should_promote(champion: dict | None, challenger: dict, alpha: float | None = None) -> tuple[bool, str]:
-    """Promotion on price accuracy in the rolling (walk-forward) backtest.
+def should_promote(champion: dict | None, challenger: dict, da_margin: float = 1.0,
+                   alpha: float | None = None) -> tuple[bool, str]:
+    """Promotion on the rolling (walk-forward) backtest.
 
-    1. The challenger's T+H mean absolute % price error (``roll_mape``) must be below that of "the price stays
-       unchanged" (``roll_naive_mape``), significant at ``alpha`` with a one-sided Diebold-Mariano test.
-    2. If the champion's configuration, retrained on the same folds, is also significant, the challenger's
-       error must be lower than the champion's. A champion that is not significant (or has no rolling price
-       score, e.g. promoted under the old direction rule) is replaced by any significant challenger.
-    The direction hit rate is reported alongside but does not decide.
+    1. The challenger's rolling hit rate must beat "always guess the majority direction" with a one-sided
+       binomial test at ``alpha`` (overlapping multi-day outcomes are counted once per H samples).
+    2. If the champion's configuration, retrained on the same folds, is also significant, the challenger must
+       beat its rolling hit rate by more than ``da_margin`` points. A champion that is not significant (or has
+       no rolling score) is replaced by any significant challenger.
     """
     alpha = PROMOTION_ALPHA if alpha is None else alpha
-    what = price_label(challenger)
-    cm, n_eff = challenger.get("roll_mape"), challenger.get("roll_n_eff", 0)
-    if not _finite(cm):
+    what = roll_label(challenger)
+    cda, n_eff = challenger.get("roll_da"), challenger.get("roll_n_eff", 0)
+    if not _finite(cda):
         return False, f"挑戰者沒有有效的{what}"
     if n_eff < MIN_EFFECTIVE_SAMPLES:
         return False, f"滾動回測有效樣本僅 {n_eff} 筆，不足以判定（需 {MIN_EFFECTIVE_SAMPLES} 筆）"
-    nv, pv = challenger.get("roll_naive_mape"), challenger.get("roll_mape_p")
-    head = f"{what} MAPE {cm:.2f}%（價格不變 {nv:.2f}%，p = {pv:.3f}，有效樣本 {n_eff}）"
-    da = challenger.get("roll_da")
-    if _finite(da):
-        head += f"；方向命中率 {da:.1f}%（猜多數 {challenger.get('roll_majority', float('nan')):.1f}%）"
-    if not is_price_significant(challenger, alpha):
-        return False, f"價格誤差未顯著小於「價格不變」：{head}"
-    if not is_price_significant(champion, alpha):
-        why = "目前沒有冠軍" if not champion else "現任冠軍的設定在同樣的滾動回測沒有顯著勝過「價格不變」"
+    maj, pv = challenger.get("roll_majority"), challenger.get("roll_p")
+    head = f"{what} {cda:.2f}%（猜多數 {maj:.2f}%，p = {pv:.3f}，有效樣本 {n_eff}）"
+    if not is_significant(challenger, alpha):
+        return False, f"未顯著贏過猜多數方向：{head}"
+    if not is_significant(champion, alpha):
+        why = "目前沒有冠軍" if not champion else "現任冠軍的設定在同樣的滾動回測沒有顯著贏過猜多數"
         return True, f"{why}，挑戰者顯著勝出：{head}"
-    hm = champion["roll_mape"]
-    if cm < hm:
-        return True, f"{head}，誤差小於冠軍設定的 {hm:.2f}%（{cm - hm:+.2f}）"
-    return False, f"未達晉升門檻：{head}，冠軍設定 MAPE {hm:.2f}%（挑戰者需更小）"
+    hda = champion["roll_da"]
+    d = cda - hda
+    if d > da_margin:
+        return True, f"{head}，勝過冠軍設定的 {hda:.2f}%（+{d:.2f}）"
+    return False, f"未達晉升門檻：{head}，冠軍設定 {hda:.2f}%（差距 {d:+.2f}，需超過 {da_margin:.0f} 個百分點）"
 
 
 def should_retrain(perf: dict, min_n: int = 10, da_floor: float = 50.0) -> tuple[bool, str]:
