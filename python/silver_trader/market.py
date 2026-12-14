@@ -163,6 +163,11 @@ def build_frame(hist: dict[str, pd.DataFrame], cot: AuxResult, tips: AuxResult, 
     f["gtrend"] = _ffill_on(idx, gt.series, 50.0)
     slv = f["slvPrices"].to_numpy()
     f["silverInventory"] = np.where((slv > 0) & (prices > 0), slv / np.where(prices > 0, prices, 1) * 1000, 930.0)
+    lp = np.log(np.where(prices > 0, prices, np.nan))
+    for k, n in (("mom21", 21), ("mom63", 63), ("mom126", 126), ("mom252", 252)):
+        mom = np.full(len(lp), np.nan)
+        mom[n:] = lp[n:] - lp[:-n]
+        f[k] = np.nan_to_num(mom, nan=0.0)      # the first n days have no momentum yet
     f["priceROC"] = indicators.roc(prices)
     f["ma5Silver"] = indicators.sma(prices, 5)
     f["ma20Silver"] = indicators.sma(prices, 20)

@@ -112,3 +112,15 @@ def test_cli_passes_history_years_and_factors(monkeypatch):
     assert train_cli.main(["--history-years", "3", "--factors", "+cotNetPctOi", "--no-upload"]) == 0
     assert seen["overrides"]["history_years"] == 3.0 and seen["factor_spec"] == "+cotNetPctOi"
     assert seen["upload"] is False and seen["overrides"]["algorithm"] is None
+
+
+def test_momentum_factors_are_past_log_returns(monkeypatch):
+    import fakes
+    fakes.install(monkeypatch)
+    f = market.load_market().frame
+    lp = np.log(f["price"].to_numpy())
+    for k, n in (("mom21", 21), ("mom63", 63), ("mom126", 126), ("mom252", 252)):
+        col = f[k].to_numpy()
+        np.testing.assert_allclose(col[n:], lp[n:] - lp[:-n], rtol=1e-9, atol=1e-12)   # only past prices
+        assert (col[:n] == 0).all()
+    assert config.model_factors({"goldPrices": True})["mom252"] is False       # older models never used them

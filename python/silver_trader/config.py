@@ -72,6 +72,11 @@ FACTORS: list[Factor] = [
     # added later: models saved before these existed did not use them (see model_factors)
     Factor("cotNetPctOi", "COT 管理基金淨部位 / 未平倉量 (%)", "籌碼"),
     Factor("cotNetChange4w", "COT 淨部位占比 4 週變化 (百分點)", "籌碼"),
+    # time-series momentum (Moskowitz, Ooi & Pedersen 2012): log return over the past 1 / 3 / 6 / 12 months
+    Factor("mom21", "白銀 1 個月動能 (對數報酬)", "技術"),
+    Factor("mom63", "白銀 3 個月動能 (對數報酬)", "技術"),
+    Factor("mom126", "白銀 6 個月動能 (對數報酬)", "技術"),
+    Factor("mom252", "白銀 12 個月動能 (對數報酬)", "技術"),
 ]
 FACTOR_KEYS = [f.key for f in FACTORS]
 OPTIONAL_FACTOR_KEYS = FACTOR_KEYS[1:]
@@ -159,4 +164,4 @@ class SearchConfig:
 
 LIVE_QUOTE_MAX_AGE_HOURS = 96          # 涵蓋週末＋假日休市
 LIVE_QUOTE_MAX_DEVIATION = 0.30        # 即時價與最新收盤最大容許偏差
-DATA_YEARS = 5
+DATA_YEARS = 11          # 10 years of training data plus one year so 12-month momentum is defined from the start

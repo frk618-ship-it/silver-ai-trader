@@ -240,7 +240,7 @@ def fetch_cot() -> AuxResult:
     lag = pd.Timedelta(days=COT_RELEASE_LAG_DAYS)
     for label, base, dcol, lcol, scol in sources:
         q = urlencode({"$select": f"{dcol},{lcol},{scol},open_interest_all",
-                       "$where": f"cftc_contract_market_code='{COT_SILVER_CODE}'", "$order": f"{dcol} DESC", "$limit": 500})
+                       "$where": f"cftc_contract_market_code='{COT_SILVER_CODE}'", "$order": f"{dcol} DESC", "$limit": 650})   # ~12 years of weekly reports
         try:
             rows = http_get(f"{base}?{q}", timeout=15).json()
             net, oi = {}, {}
