@@ -124,3 +124,32 @@ def test_momentum_factors_are_past_log_returns(monkeypatch):
         np.testing.assert_allclose(col[n:], lp[n:] - lp[:-n], rtol=1e-9, atol=1e-12)   # only past prices
         assert (col[:n] == 0).all()
     assert config.model_factors({"goldPrices": True})["mom252"] is False       # older models never used them
+
+
+def test_real_rate_flow_and_industrial_factors(monkeypatch):
+    import fakes
+    fakes.install(monkeypatch)
+    f = market.load_market().frame
+    for k in ("tipsChange20", "slvFlow20", "copperGoldRatio", "copperMom63"):
+        assert k in f.columns and np.isfinite(f[k]).all()
+    tips = f["tipsYield"].to_numpy()
+    assert np.allclose(f["tipsChange20"].to_numpy()[20:], tips[20:] - tips[:-20])
+    assert f["slvFlow20"].between(-1, 1).all() and (f["slvFlow20"].to_numpy()[:20] == 0).all()
+    cu, au = f["copperPrices"].to_numpy(), f["goldPrices"].to_numpy()
+    assert np.allclose(f["copperGoldRatio"].to_numpy(), cu / au * 1000)
+    assert np.allclose(f["copperMom63"].to_numpy()[63:], np.log(cu[63:] / cu[:-63]))
+
+
+def test_money_flow_signs():
+    up = market._money_flow(np.arange(1.0, 31.0), np.full(30, 100.0), 20)
+    assert up[-1] == pytest.approx(1.0) and up[5] == 0.0
+    down = market._money_flow(np.arange(30.0, 0.0, -1), np.full(30, 100.0), 20)
+    assert down[-1] == pytest.approx(-1.0)
+
+
+def test_new_factors_are_off_for_saved_models():
+    old = {k: True for k in config.OPTIONAL_FACTOR_KEYS[:24]}
+    f = config.model_factors(old)
+    assert not any(f[k] for k in ("tipsChange20", "slvFlow20", "copperGoldRatio", "copperMom63"))
+    add = apply_factor_spec(old, "+tipsYield,+tipsChange20,+slvFlow20,+copperGoldRatio,+copperMom63")
+    assert all(add[k] for k in ("tipsYield", "tipsChange20", "slvFlow20", "copperGoldRatio", "copperMom63"))

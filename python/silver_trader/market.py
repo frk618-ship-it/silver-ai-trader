@@ -128,6 +128,25 @@ def _cot_share(cot: AuxResult) -> tuple[pd.Series | None, pd.Series | None]:
     return pct, pct.diff(4).dropna()
 
 
+def _money_flow(close: np.ndarray, volume: np.ndarray, n: int) -> np.ndarray:
+    """ETF flow proxy: dollar volume on up days minus down days over the last n days, over total dollar volume.
+
+    SLV's daily creations/redemptions are not freely available as history; heavy buying volume on up days
+    tracks inflows closely enough to be a usable stand-in. Range −1 (all selling) … 1 (all buying); 0 at the start.
+    """
+    close = np.asarray(close, dtype=float)
+    dv = close * np.asarray(volume, dtype=float)
+    sign = np.zeros(len(close))
+    sign[1:] = np.sign(np.diff(close))
+    signed = np.cumsum(np.concatenate([[0.0], sign * dv]))
+    total = np.cumsum(np.concatenate([[0.0], np.abs(dv)]))
+    out = np.zeros(len(close))
+    for t in range(n, len(close)):
+        tot = total[t + 1] - total[t + 1 - n]
+        out[t] = (signed[t + 1] - signed[t + 1 - n]) / tot if tot > 0 else 0.0
+    return out
+
+
 def build_frame(hist: dict[str, pd.DataFrame], cot: AuxResult, tips: AuxResult, fg: AuxResult,
                 st: AuxResult, gt: AuxResult) -> pd.DataFrame:
     si = hist["SI=F"]
@@ -168,6 +187,17 @@ def build_frame(hist: dict[str, pd.DataFrame], cot: AuxResult, tips: AuxResult, 
         mom = np.full(len(lp), np.nan)
         mom[n:] = lp[n:] - lp[:-n]
         f[k] = np.nan_to_num(mom, nan=0.0)      # the first n days have no momentum yet
+    # real rates: silver reacts to changes in real yields more than to their level
+    tips = f["tipsYield"].to_numpy()
+    f["tipsChange20"] = np.concatenate([np.zeros(min(20, len(tips))), tips[20:] - tips[:-20]])
+    f["slvFlow20"] = _money_flow(f["slvPrices"].to_numpy(), f["slvVolume"].to_numpy(), 20)
+    # industrial demand: copper relative to gold, and copper's 3-month trend
+    cu, au = f["copperPrices"].to_numpy(), f["goldPrices"].to_numpy()
+    f["copperGoldRatio"] = np.where(au > 0, cu / np.where(au > 0, au, 1) * 1000, 0.0)
+    lc = np.log(np.where(cu > 0, cu, np.nan))
+    cm = np.full(len(lc), np.nan)
+    cm[63:] = lc[63:] - lc[:-63]
+    f["copperMom63"] = np.nan_to_num(cm, nan=0.0)
     f["priceROC"] = indicators.roc(prices)
     f["ma5Silver"] = indicators.sma(prices, 5)
     f["ma20Silver"] = indicators.sma(prices, 20)
@@ -253,17 +283,17 @@ def load_market(progress: Callable[[str, str], None] | None = None) -> MarketDat
 
 # 每個資料來源（狀態表的名稱）影響哪些因子；來源以固定值或中性值補位時，這些因子不是真實資料
 _SYMBOL_FACTORS = {
-    "SLV": ["slvPrices", "slvVolume", "slvVolumeRoc", "silverInventory"],
-    "GC=F": ["goldPrices", "goldSilverRatio"],
+    "SLV": ["slvPrices", "slvVolume", "slvVolumeRoc", "silverInventory", "slvFlow20"],
+    "GC=F": ["goldPrices", "goldSilverRatio", "copperGoldRatio"],
     "CL=F": ["oilPrices"],
     "DX-Y.NYB": ["dxyPrices"],
     "^VIX": ["vixPrices", "vixRoc"],
     "^TNX": ["tnxPrices"],
-    "HG=F": ["copperPrices"],
+    "HG=F": ["copperPrices", "copperGoldRatio", "copperMom63"],
 }
 SOURCE_FACTORS = {config.SYMBOLS[s]: keys for s, keys in _SYMBOL_FACTORS.items()} | {
     "COT 籌碼": ["cotNetPosition", "cotNetPctOi", "cotNetChange4w"],
-    "TIPS 實質利率": ["tipsYield"],
+    "TIPS 實質利率": ["tipsYield", "tipsChange20"],
     "Fear & Greed": ["fearGreed"],
     "StockTwits 情緒": ["socialSentiment"],
     "Google Trends": ["gtrend"],

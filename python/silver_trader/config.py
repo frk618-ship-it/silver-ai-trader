@@ -77,6 +77,11 @@ FACTORS: list[Factor] = [
     Factor("mom63", "白銀 3 個月動能 (對數報酬)", "技術"),
     Factor("mom126", "白銀 6 個月動能 (對數報酬)", "技術"),
     Factor("mom252", "白銀 12 個月動能 (對數報酬)", "技術"),
+    # real rates, ETF flows and industrial demand (all derived from series already fetched)
+    Factor("tipsChange20", "實質利率 TIPS 5Y 20 日變化 (百分點)", "總經"),
+    Factor("slvFlow20", "SLV 資金流代理 (20 日量價淨流向, −1…1)", "白銀"),
+    Factor("copperGoldRatio", "銅金比 (HG ÷ GC ×1000, 工業需求)", "跨市場"),
+    Factor("copperMom63", "銅 3 個月動能 (對數報酬, 工業需求)", "跨市場"),
 ]
 FACTOR_KEYS = [f.key for f in FACTORS]
 OPTIONAL_FACTOR_KEYS = FACTOR_KEYS[1:]
