@@ -5,11 +5,11 @@ import json
 import math
 import sqlite3
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 
 import pandas as pd
 
-from . import config
+from . import config, market_days
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, ts TEXT, type TEXT, algorithm TEXT, pred_target TEXT,
@@ -123,12 +123,8 @@ def should_retrain(perf: dict, min_n: int = 10, da_floor: float = 50.0) -> tuple
 
 
 def next_trading_days(last: date, n: int) -> list[date]:
-    out, d = [], last
-    while len(out) < n:
-        d += timedelta(days=1)
-        if d.weekday() < 5:
-            out.append(d)
-    return out
+    """美國交易日(跳過週末與休市日),見 market_days.py。"""
+    return market_days.next_trading_days(last, n)
 
 
 # ── 寫入 ──
