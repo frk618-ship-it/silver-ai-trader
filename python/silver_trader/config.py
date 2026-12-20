@@ -89,6 +89,9 @@ FACTORS: list[Factor] = [
     Factor("silverIv", "白銀選擇權隱含波動率 (^VXSLV, 2022 前以 ^GVZ 換算)", "波動"),
     Factor("gvzPrices", "黃金選擇權隱含波動率 (^GVZ)", "波動"),
     Factor("rv20", "白銀 20 日實現波動 (年化 %)", "波動"),
+    # scale-free volatility ratios: stay in range when volatility sets records
+    Factor("ivRvRatio", "隱含 / 實現波動比 (log silverIv / rv20)", "波動"),
+    Factor("rvRatio", "短 / 長期實現波動比 (log rv5 / rv20)", "波動"),
 ]
 FACTOR_KEYS = [f.key for f in FACTORS]
 OPTIONAL_FACTOR_KEYS = FACTOR_KEYS[1:]

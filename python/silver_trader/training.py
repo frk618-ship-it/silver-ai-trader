@@ -179,7 +179,10 @@ def _vol_rows(model: SilverModel, ds: Dataset, idx: np.ndarray) -> tuple[np.ndar
         sd = float(r.std()) if len(r) else 1.0
         model.set_multi_stats([mu], [sd if sd > 0 else 1.0])
     mu, sd = (float(v[0]) for v in model.multi_stats)
-    return keep, ((fut[keep] - mu) / sd)[:, None].astype(np.float32)
+    z = ((fut[keep] - mu) / sd)[:, None].astype(np.float32)
+    if model.vol_residual and model.vol_zrange is None and len(z):
+        model.set_vol_zrange(float(z.min()), float(z.max()))
+    return keep, z
 
 
 def new_model(p: TrainParams, ds: Dataset) -> SilverModel:
@@ -324,6 +327,7 @@ def _rolling_vol(frame, p: TrainParams, factors: dict[str, bool], folds: int, te
     one-sided Diebold-Mariano test (normal approximation) on the error difference: is the model's error smaller?
     """
     from .dataset import build_dataset
+    from .predict import vol_log
 
     T = len(frame)
     H = max(1, int(p.future_days))
@@ -343,8 +347,7 @@ def _rolling_vol(frame, p: TrainParams, factors: dict[str, bool], folds: int, te
                       f"{frame.index[a].date()}–{frame.index[b - 1].date()}")
         m = new_model(p, ds)
         train_model(m, ds, p, tr, should_stop=should_stop)
-        mu, sd = (float(v[0]) for v in m.multi_stats)
-        pred = m.predict(ds.X[te])[:, 0] * sd + mu + (past[te] if m.vol_residual else 0.0)
+        pred = vol_log(m, ds.X[te], past[te])
         e_m, e_n = np.abs(pred - fut[te]), np.abs(past[te] - fut[te])
         em.append(e_m)
         en.append(e_n)

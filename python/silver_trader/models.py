@@ -152,11 +152,17 @@ class SilverModel(nn.Module):
         self.head = nn.Linear(self.body.out_dim, output_units(pred_target, self.horizon))
         self.pred_target = pred_target
         self.vol_residual = False
+        self.vol_zrange = None
 
     def set_vol_residual(self, flag: bool) -> None:
         """vol target: the output is log(future vol / past-H-day vol) instead of log(future vol)."""
         self.vol_residual = bool(flag) and self.pred_target == "vol"
         self.config["vol_residual"] = self.vol_residual
+
+    def set_vol_zrange(self, lo: float, hi: float) -> None:
+        """Standardized-output range seen in training; inference clips to it (no runaway extrapolation)."""
+        self.vol_zrange = (float(lo), float(hi))
+        self.config["vol_zrange"] = list(self.vol_zrange)
 
     def set_multi_stats(self, mu, sd) -> None:
         self.multi_stats = ([float(v) for v in mu], [float(v) for v in sd])
@@ -164,6 +170,10 @@ class SilverModel(nn.Module):
 
     def forward(self, x):
         """回傳原始輸出（direction 為 logit；dual 欄 1 為 logit）。"""
+        if self.vol_residual:
+            # the price level (feature 0) says nothing about a change in volatility and leaves the training
+            # range whenever silver makes new highs, so a change model does not see it
+            x = torch.cat([torch.zeros_like(x[..., :1]), x[..., 1:]], dim=-1)
         return self.head(self.body(x))
 
     @torch.no_grad()
@@ -210,5 +220,7 @@ def load_model(path) -> tuple[SilverModel, dict]:
         m.set_multi_stats(*c["multi_stats"])
     if c.get("vol_residual"):
         m.set_vol_residual(True)
+    if c.get("vol_zrange"):
+        m.set_vol_zrange(*c["vol_zrange"])
     m.eval()
     return m, ck.get("meta", {})

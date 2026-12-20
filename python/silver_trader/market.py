@@ -238,6 +238,9 @@ def build_frame(hist: dict[str, pd.DataFrame], cot: AuxResult, tips: AuxResult, 
     f["silverIv"] = _silver_iv(idx, hist)
     f["gvzPrices"] = col("^GVZ")
     f["rv20"] = _realized_vol(prices, 20)
+    rv_floor = 1.0                               # % a year: keeps the logs finite on flat (filled) stretches
+    f["ivRvRatio"] = np.log(np.maximum(f["silverIv"], rv_floor) / np.maximum(f["rv20"], rv_floor))
+    f["rvRatio"] = np.log(np.maximum(_realized_vol(prices, 5), rv_floor) / np.maximum(f["rv20"], rv_floor))
     f["priceROC"] = indicators.roc(prices)
     f["ma5Silver"] = indicators.sma(prices, 5)
     f["ma20Silver"] = indicators.sma(prices, 20)
@@ -330,7 +333,7 @@ _SYMBOL_FACTORS = {
     "^VIX": ["vixPrices", "vixRoc"],
     "^TNX": ["tnxPrices"],
     "HG=F": ["copperPrices", "copperGoldRatio", "copperMom63"],
-    "^VXSLV": ["silverIv"],
+    "^VXSLV": ["silverIv", "ivRvRatio"],
     "^GVZ": ["gvzPrices"],
 }
 SOURCE_FACTORS = {config.SYMBOLS[s]: keys for s, keys in _SYMBOL_FACTORS.items()} | {

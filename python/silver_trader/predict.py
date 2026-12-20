@@ -86,13 +86,20 @@ def vol_daily(model: SilverModel, X: np.ndarray, past: np.ndarray | float | None
     A change model (``vol_residual``) predicts log(future / past) and needs ``past``, the log vol of the H days
     before each window's target day.
     """
+    return np.exp(vol_log(model, X, past))
+
+
+def vol_log(model: SilverModel, X: np.ndarray, past: np.ndarray | float | None = None) -> np.ndarray:
+    """Predicted log daily volatility. A change model clips its output to the range seen in training."""
     mu, sd = _multi_stats(model)
-    out = model.predict(X)[:, 0] * sd[0] + mu[0]
+    z = model.predict(X)[:, 0]
     if getattr(model, "vol_residual", False):
         if past is None:
             raise ValueError("波動變化模型需要前 H 日的波動")
-        out = out + np.asarray(past, dtype=float)
-    return np.exp(out)
+        if model.vol_zrange is not None:
+            z = np.clip(z, *model.vol_zrange)
+        return z * sd[0] + mu[0] + np.asarray(past, dtype=float)
+    return z * sd[0] + mu[0]
 
 
 def forecast(model: SilverModel, ds: Dataset, days: int) -> Forecast:

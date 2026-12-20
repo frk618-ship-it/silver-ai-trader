@@ -132,3 +132,36 @@ def test_cli_vol_residual_flag(monkeypatch):
     assert seen["overrides"]["vol_residual"] is True
     train_cli.main(["--pred-target", "vol", "--no-upload"])
     assert seen["overrides"]["vol_residual"] is None
+
+
+def test_change_model_ignores_price_and_clips_to_training_range(tmp_path):
+    from silver_trader.predict import vol_log
+
+    m = build_model("BiGRU", 10, 3, 8, "vol", horizon=5, depth=1)
+    m.set_vol_residual(True)
+    m.set_multi_stats([0.0], [1.0])
+    x = torch.rand(4, 10, 3)
+    x2 = x.clone()
+    x2[..., 0] = 7.0                                       # a record price level changes nothing
+    m.eval()
+    assert torch.allclose(m(x), m(x2))
+    torch.nn.init.zeros_(m.head.weight)
+    torch.nn.init.constant_(m.head.bias, 50.0)            # a runaway output
+    m.set_vol_zrange(-2.0, 1.5)
+    save_model(m, tmp_path / "m.pt")
+    m2, _ = load_model(tmp_path / "m.pt")
+    assert np.allclose(vol_log(m2, x.numpy(), np.zeros(4)), 1.5)
+
+
+def test_ratio_factors_are_finite(monkeypatch):
+    fakes.install(monkeypatch)
+    frame = market.load_market().frame
+    for k in ("ivRvRatio", "rvRatio"):
+        assert np.isfinite(frame[k]).all()
+
+
+def test_cli_layers(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(train_cli, "train", lambda overrides, **kw: seen.update(overrides=overrides) or {})
+    train_cli.main(["--layers", "32", "--no-upload"])
+    assert seen["overrides"]["layers"] == 32

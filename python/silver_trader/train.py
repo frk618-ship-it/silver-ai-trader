@@ -168,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--history-years", type=float, help="使用資料年數（滾動回測也在這段資料內）")
     ap.add_argument("--epochs", type=int)
     ap.add_argument("--lr", type=float, help="學習率")
+    ap.add_argument("--layers", type=int, help="每層的隱藏單元數")
     ap.add_argument("--depth", type=int, help="網路層數（0 = 演算法預設）")
     ap.add_argument("--search-trials", type=int, default=0, help="先做參數搜尋的組數（0 = 不搜尋）")
     ap.add_argument("--search-keys", default="lr,depth", help="要搜尋的參數，逗號分隔（預設 lr,depth）")
@@ -180,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     overrides = {"future_days": args.future_days, "algorithm": args.algorithm, "pred_target": args.pred_target,
                  "lookback": args.lookback, "epochs": args.epochs, "seed": args.seed,
-                 "history_years": args.history_years, "lr": args.lr, "depth": args.depth,
+                 "history_years": args.history_years, "lr": args.lr, "depth": args.depth, "layers": args.layers,
                  "vol_residual": True if args.vol_residual else None}
     keys = [k.strip() for k in (args.search_keys or "").split(",") if k.strip()]
     try:
