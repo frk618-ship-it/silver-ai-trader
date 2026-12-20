@@ -64,9 +64,31 @@ def _out_of_range(md, scalers, factors: dict, config, tol: float = 0.0) -> list[
 def _rolling(r: dict | None) -> dict | None:
     if not r:
         return None
+    if r.get("roll_target") == "vol":
+        # 波動模型：平均相對誤差（%）對「沿用前 H 日波動」，p 值是單尾 Diebold-Mariano 檢定
+        return {"target": "vol", "err": _num(r.get("roll_err")), "naive_err": _num(r.get("roll_naive_err")),
+                "win": _num(r.get("roll_win")), "n": r.get("roll_n"), "n_eff": r.get("roll_n_eff"),
+                "p_value": _num(r.get("roll_p"), 4), "horizon": r.get("roll_horizon"),
+                "folds": len(r.get("roll_folds") or [])}
     return {"da_h": _num(r.get("roll_da")), "n": r.get("roll_n"), "n_eff": r.get("roll_n_eff"),
             "majority": _num(r.get("roll_majority")), "p_value": _num(r.get("roll_p"), 4),
             "horizon": r.get("roll_horizon"), "folds": len(r.get("roll_folds") or [])}
+
+
+def _vol_block(r, md) -> dict:
+    import math
+
+    import numpy as np
+
+    H = int(r.params.future_days)
+    px = md.frame["price"].to_numpy(dtype=float)[-(H + 1):]
+    lr = np.diff(np.log(px))
+    naive = float(np.sqrt(np.mean(lr * lr))) if len(lr) else float("nan")
+    d = float(r.vol_daily)
+    return {"horizon": H, "daily": round(d, 6), "annual_pct": round(d * math.sqrt(252) * 100, 2),
+            "naive_daily": _num(naive, 6), "naive_annual_pct": _num(naive * math.sqrt(252) * 100, 2),
+            "holdout_err": _num(r.challenger.get("holdout_vol_err")),
+            "holdout_naive_err": _num(r.challenger.get("holdout_vol_naive_err"))}
 
 
 def build(days: int = 3, top: int = 8, store=None, home: Path | None = None) -> dict:
@@ -149,6 +171,8 @@ def build(days: int = 3, top: int = 8, store=None, home: Path | None = None) -> 
                       "p_up": None if probs is None or i >= len(probs) else round(float(probs[i]) * 100, 1)}
                      for i, (d, p) in enumerate(zip(r.future_dates, r.future_prices))],
             "drivers": [{"name": k, "effect": round(float(v), 4)} for k, v in infl],
+            # 波動模型：未來 H 個交易日的日波動預測（路徑只是基準價的平線，不是價格預測）
+            "vol": _vol_block(r, md) if r.params.pred_target == "vol" else None,
             # 多日模型的因子影響是對最後一天（T+H）的預測價格；其他模型是對隔日
             "drivers_horizon": (r.direct_days or len(r.future_prices)) if r.params.pred_target == "multi" else 1,
             "data_sources": {"real": sum(s.real for s in md.status), "total": len(md.status)},
@@ -180,6 +204,11 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
         Path(args.output).write_text(text, encoding="utf-8")
         m, last = out["model"], out["path"][-1]
+        if out.get("vol"):
+            v = out["vol"]
+            print(f"已寫入 {args.output}：{m['algorithm']}（{m['source']}），基準 {out['base_date']}，未來 {v['horizon']} 日"
+                  f"年化波動 {v['annual_pct']:.1f}%（前 {v['horizon']} 日 {v['naive_annual_pct']}%）")
+            return 0
         print(f"已寫入 {args.output}：{m['algorithm']}（{m['source']}），基準 {out['base_date']} ${out['base_price']:.3f} → "
               f"{last['date']} ${last['price']:.3f}（{(last['price'] / out['base_price'] - 1) * 100:+.2f}%）")
     return 0

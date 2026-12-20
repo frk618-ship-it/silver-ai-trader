@@ -75,9 +75,36 @@ class Dataset:
             mu, sd = (np.asarray(v, dtype=float) for v in stats)
         return ((r - mu) / sd).astype(np.float32), mu, sd
 
+    def vol_targets(self, horizon: int) -> tuple[np.ndarray, np.ndarray]:
+        """波動目標（未標準化）：每個樣本 T…T+H-1 這 H 天日對數報酬率的實現波動，取自然對數。
+
+        實現波動 = sqrt(mean(r²))（不扣平均，日報酬的平均遠小於波動）。回傳 (未來 [N]，未來資料不足為 NaN；
+        「猜法」基準 [N]：前 H 天（到 T-1 為止）的實現波動，資料不足為 NaN)。
+        """
+        H = max(1, int(horizon))
+        P = self.prices
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = np.log(P[1:] / P[:-1])               # r[j] = ln(P[j+1] / P[j])：第 j+1 天的報酬
+        r = np.where(np.isfinite(r), r, 0.0)
+        c = np.concatenate([[0.0], np.cumsum(r * r)])   # c[k] = r[0]²+…+r[k-1]²
+        fut = np.full(len(self.target_idx), np.nan)
+        past = np.full(len(self.target_idx), np.nan)
+        for i, t in enumerate(self.target_idx):
+            # day t's return is r[t-1]; T…T+H-1 → r[t-1 … t+H-2]
+            if t + H - 1 <= len(r):
+                fut[i] = (c[t + H - 1] - c[t - 1]) / H
+            if t - 1 - H >= 0:                       # T-H … T-1 → r[t-H-1 … t-2]
+                past[i] = (c[t - 1] - c[t - 1 - H]) / H
+        floor = 1e-10                                # 停牌或補位資料的零報酬不能取 log(0)
+        with np.errstate(invalid="ignore"):
+            return 0.5 * np.log(np.maximum(fut, floor)), 0.5 * np.log(np.maximum(past, floor))
+
     def target_array(self, pred_target: str, horizon: int = 1, stats: tuple | None = None) -> np.ndarray:
         if pred_target == "multi":
             return self.multi_targets(horizon, stats)[0]
+        if pred_target == "vol":
+            mu, sd = stats if stats is not None else (0.0, 1.0)
+            return ((self.vol_targets(horizon)[0] - float(np.ravel(mu)[0])) / float(np.ravel(sd)[0]))[:, None].astype(np.float32)
         if pred_target == "logreturn":
             return self.y_logret[:, None]
         if pred_target == "direction":

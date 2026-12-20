@@ -53,8 +53,10 @@ def _last_price(ds: Dataset) -> float:
 
 def model_prices(model: SilverModel, ds: Dataset) -> tuple[np.ndarray, np.ndarray | None]:
     """對資料集每個樣本推論，回傳 (預測價格, 方向機率或 None)。"""
-    out = model.predict(ds.X)
     t = model.pred_target
+    if t == "vol":       # 波動模型不預測價格：圖表與方向判定用「價格不變」
+        return np.asarray(ds.prev_prices, dtype=float), None
+    out = model.predict(ds.X)
     if t == "multi":
         mu, sd = _multi_stats(model)
         return ds.prev_prices * np.exp(out[:, 0] * sd[0] + mu[0]), None     # 第 1 欄 = T+1
@@ -75,6 +77,13 @@ class Forecast:
     prices: np.ndarray
     dir_probs: np.ndarray | None
     direct_days: int | None = None      # multi: days output directly; later days were iterated
+    vol_daily: float | None = None      # vol: predicted daily volatility over the next H days (log-return std)
+
+
+def vol_daily(model: SilverModel, X: np.ndarray) -> np.ndarray:
+    """波動模型的預測：未來 H 天的日波動（對數報酬標準差，例如 0.02 = 2%/日）。"""
+    mu, sd = _multi_stats(model)
+    return np.exp(model.predict(X)[:, 0] * sd[0] + mu[0])
 
 
 def forecast(model: SilverModel, ds: Dataset, days: int) -> Forecast:
@@ -89,6 +98,8 @@ def forecast(model: SilverModel, ds: Dataset, days: int) -> Forecast:
     win = _live_window(ds).copy()
     t = model.pred_target
     last_price = _last_price(ds)
+    if t == "vol":
+        return Forecast(np.full(int(days), last_price, dtype=float), None, None, float(vol_daily(model, win[None])[0]))
     if t == "multi":
         mu, sd = _multi_stats(model)
         H = model.horizon
@@ -147,7 +158,10 @@ def factor_influence(model: SilverModel, ds: Dataset, delta: float = 0.05) -> di
         return {}
     out = model.predict(np.stack(batch))
     t = model.pred_target
-    if t == "multi":      # 對最後一天（T+H）預測價格的影響
+    if t == "vol":        # 對未來 H 天年化波動（百分點）的影響
+        mu, sd = _multi_stats(model)
+        vals = np.exp(out[:, 0] * sd[0] + mu[0]) * np.sqrt(252) * 100
+    elif t == "multi":      # 對最後一天（T+H）預測價格的影響
         mu, sd = _multi_stats(model)
         vals = _last_price(ds) * np.exp(out[:, -1] * sd[-1] + mu[-1])
     elif t == "logreturn":
@@ -167,6 +181,8 @@ def score_holdout(model: SilverModel, ds: Dataset, start: int) -> dict:
     if start >= len(ds.X):
         return {"holdout_da": float("nan"), "holdout_mape": float("nan"), "holdout_n": 0}
     sub = ds.subset(np.arange(start, len(ds.X)))
+    if model.pred_target == "vol":
+        return _score_vol_holdout(model, sub)
     preds, probs = model_prices(model, sub)
     actual = ds.denorm_price(sub.y)
     out = {"holdout_da": direction_accuracy(actual, sub.prev_prices, preds, probs, model.pred_target),
@@ -188,4 +204,19 @@ def score_holdout(model: SilverModel, ds: Dataset, start: int) -> dict:
             out["holdout_n_h"] = int(ok.sum())
             out["holdout_up_h"] = float(np.mean(raw[ok, -1] >= 0) * 100)
             out["horizon"] = H
+    return out
+
+
+def _score_vol_holdout(model: SilverModel, sub: Dataset) -> dict:
+    """波動模型的保留集：平均相對誤差（%）與「沿用前 H 日波動」的誤差；方向欄位留空。"""
+    H = model.horizon
+    fut, past = sub.vol_targets(H)
+    ok = np.isfinite(fut) & np.isfinite(past)
+    nan = float("nan")
+    out = {"holdout_da": nan, "holdout_mape": nan, "holdout_n": int(ok.sum()), "holdout_up": nan, "horizon": H,
+           "holdout_vol_err": nan, "holdout_vol_naive_err": nan}
+    if ok.any():
+        pred = np.log(vol_daily(model, sub.X[ok]))
+        out["holdout_vol_err"] = float(np.mean(np.expm1(np.abs(pred - fut[ok]))) * 100)
+        out["holdout_vol_naive_err"] = float(np.mean(np.expm1(np.abs(past[ok] - fut[ok]))) * 100)
     return out

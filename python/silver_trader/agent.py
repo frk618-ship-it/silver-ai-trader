@@ -94,6 +94,8 @@ def should_promote(champion: dict | None, challenger: dict, da_margin: float = 1
        no rolling score) is replaced by any significant challenger.
     """
     alpha = PROMOTION_ALPHA if alpha is None else alpha
+    if challenger.get("roll_target") == "vol":
+        return _should_promote_vol(champion, challenger, alpha)
     what = roll_label(challenger)
     cda, n_eff = challenger.get("roll_da"), challenger.get("roll_n_eff", 0)
     if not _finite(cda):
@@ -112,6 +114,31 @@ def should_promote(champion: dict | None, challenger: dict, da_margin: float = 1
     if d > da_margin:
         return True, f"{head}，勝過冠軍設定的 {hda:.2f}%（+{d:.2f}）"
     return False, f"未達晉升門檻：{head}，冠軍設定 {hda:.2f}%（差距 {d:+.2f}，需超過 {da_margin:.0f} 個百分點）"
+
+
+def _should_promote_vol(champion: dict | None, challenger: dict, alpha: float, err_margin: float = 1.0) -> tuple[bool, str]:
+    """Volatility models: the rolling error must be significantly smaller than the naive guess
+    ("the next H days move like the last H days"). Against a significant volatility champion the challenger
+    must also cut the rolling error by more than ``err_margin`` points."""
+    h = challenger.get("roll_horizon") or 1
+    err, naive, n_eff = challenger.get("roll_err"), challenger.get("roll_naive_err"), challenger.get("roll_n_eff", 0)
+    what = f"滾動回測 {h} 日波動平均誤差"
+    if not _finite(err) or not _finite(naive):
+        return False, f"挑戰者沒有有效的{what}"
+    if n_eff < MIN_EFFECTIVE_SAMPLES:
+        return False, f"滾動回測有效樣本僅 {n_eff} 筆，不足以判定（需 {MIN_EFFECTIVE_SAMPLES} 筆）"
+    pv = challenger.get("roll_p")
+    head = (f"{what} {err:.1f}%（沿用前 {h} 日波動 {naive:.1f}%，勝率 {challenger.get('roll_win', float('nan')):.0f}%，"
+            f"p = {pv:.3f}，有效樣本 {n_eff}）")
+    if not (err < naive and is_significant(challenger, alpha)):
+        return False, f"未顯著勝過「沿用前 {h} 日波動」：{head}"
+    if not (champion and champion.get("roll_target") == "vol" and is_significant(champion, alpha)):
+        why = "目前沒有波動冠軍" if not champion or champion.get("roll_target") != "vol" else "現任冠軍的設定沒有顯著勝過基準"
+        return True, f"{why}，挑戰者顯著勝出：{head}"
+    d = champion["roll_err"] - err
+    if d > err_margin:
+        return True, f"{head}，誤差比冠軍設定的 {champion['roll_err']:.1f}% 低 {d:.1f} 個百分點"
+    return False, f"未達晉升門檻：{head}，冠軍設定 {champion['roll_err']:.1f}%（需低超過 {err_margin:.0f} 個百分點）"
 
 
 def should_retrain(perf: dict, min_n: int = 10, da_floor: float = 50.0) -> tuple[bool, str]:

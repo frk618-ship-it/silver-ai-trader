@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import random
 import time
 from dataclasses import dataclass, field
@@ -48,7 +49,7 @@ def compute_loss(out, y, prev, target: str, p: TrainParams):
         price = F.huber_loss(out[:, :1], y[:, :1], delta=p.huber_delta)
         bce = F.binary_cross_entropy_with_logits(out[:, 1:], y[:, 1:])
         return price + p.directional_lambda * bce
-    if target in ("logreturn", "multi"):
+    if target in ("logreturn", "multi", "vol"):
         return F.huber_loss(out, y, delta=p.huber_delta)
     return directional_huber(out, y, prev, p.directional_lambda, p.huber_delta)
 
@@ -85,7 +86,7 @@ def train_model(model: SilverModel, ds: Dataset, p: TrainParams, idx: np.ndarray
     epochs = p.epochs if epochs is None else epochs
     patience = p.early_stop_patience if patience is None else patience
     target = model.pred_target
-    if target == "multi":
+    if target in ("multi", "vol"):
         idx, Ynp = _multi_rows(model, ds, idx)
         if len(idx) == 0:
             raise ValueError("資料不足以建立多日預測的訓練樣本，請增加資料年數或減少預測天數")
@@ -146,6 +147,8 @@ def _multi_rows(model: SilverModel, ds: Dataset, idx: np.ndarray) -> tuple[np.nd
     """
     H = model.horizon
     idx = np.asarray(idx)
+    if model.pred_target == "vol":
+        return _vol_rows(model, ds, idx)
     if len(idx) == 0:
         return idx, np.empty((0, H), dtype=np.float32)
     raw, _, _ = ds.multi_targets(H, stats=(np.zeros(H), np.ones(H)))
@@ -160,10 +163,30 @@ def _multi_rows(model: SilverModel, ds: Dataset, idx: np.ndarray) -> tuple[np.nd
     return keep, ((raw[keep] - mu) / sd).astype(np.float32)
 
 
+def _vol_rows(model: SilverModel, ds: Dataset, idx: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """波動目標的訓練列：同樣剔除未來 H 天超出這批資料的樣本；標準化只用訓練列。"""
+    H = model.horizon
+    if len(idx) == 0:
+        return idx, np.empty((0, 1), dtype=np.float32)
+    fut, _ = ds.vol_targets(H)
+    keep = idx[(idx + H - 1 <= idx.max()) & np.isfinite(fut[idx])]
+    if model.multi_stats is None:
+        r = fut[keep]
+        mu = float(r.mean()) if len(r) else 0.0
+        sd = float(r.std()) if len(r) else 1.0
+        model.set_multi_stats([mu], [sd if sd > 0 else 1.0])
+    mu, sd = (float(v[0]) for v in model.multi_stats)
+    return keep, ((fut[keep] - mu) / sd)[:, None].astype(np.float32)
+
+
 def new_model(p: TrainParams, ds: Dataset) -> SilverModel:
+    from . import tabular
+
+    if p.pred_target == "vol" and p.algorithm in tabular.NON_NEURAL:
+        raise ValueError(f"波動目標只支援神經網路模型（{p.algorithm} 不支援）")
     set_seed(p.seed)
     return build_model(p.algorithm, p.lookback, ds.n_features, p.layers, p.pred_target, horizon=p.future_days,
-                       price_range=[ds.price_scaler.min, ds.price_scaler.max])
+                       depth=p.depth, price_range=[ds.price_scaler.min, ds.price_scaler.max])
 
 
 def walk_forward_cv(ds: Dataset, p: TrainParams, on_fold: Callable[[int, int, str], None] | None = None,
@@ -247,6 +270,8 @@ def rolling_eval(frame, p: TrainParams, factors: dict[str, bool], folds: int | N
 
     folds = ROLL_FOLDS if folds is None else folds
     test_frac = ROLL_TEST_FRAC if test_frac is None else test_frac
+    if p.pred_target == "vol":
+        return _rolling_vol(frame, p, factors, folds, test_frac, min_train, on_status, should_stop)
     T = len(frame)
     H = max(1, int(p.future_days)) if p.pred_target == "multi" else 1
     edges = np.linspace(int(T * (1 - test_frac)), T, max(1, folds) + 1).astype(int)
@@ -282,3 +307,60 @@ def rolling_eval(frame, p: TrainParams, factors: dict[str, bool], folds: int | N
     return {"roll_da": float(k / n * 100), "roll_n": int(n), "roll_n_eff": int(n_eff),
             "roll_majority": float(maj * 100), "roll_p": float(binom_sf(k_eff, n_eff, maj)), "roll_horizon": H,
             "roll_folds": per}
+
+
+def _rolling_vol(frame, p: TrainParams, factors: dict[str, bool], folds: int, test_frac: float, min_train: int,
+                 on_status: Callable[[str], None] | None, should_stop: Callable[[], bool] | None) -> dict:
+    """Rolling backtest of a volatility model against the naive guess "the next H days move like the last H".
+
+    Same blocks as the direction backtest. Errors are absolute log errors of the H-day realized volatility.
+    Overlapping H-day windows are not independent, so the test keeps every H-th row (``roll_n_eff``) and runs a
+    one-sided Diebold-Mariano test (normal approximation) on the error difference: is the model's error smaller?
+    """
+    from .dataset import build_dataset
+
+    T = len(frame)
+    H = max(1, int(p.future_days))
+    edges = np.linspace(int(T * (1 - test_frac)), T, max(1, folds) + 1).astype(int)
+    em, en, per = [], [], []
+    for i, (a, b) in enumerate(zip(edges[:-1], edges[1:])):
+        if should_stop and should_stop():
+            break
+        ds = build_dataset(frame, p.lookback, factors, fit_rows=int(a))
+        fut, past = ds.vol_targets(H)
+        tr = np.where(ds.target_idx < a)[0]
+        te = np.where((ds.target_idx >= a) & (ds.target_idx < b) & np.isfinite(fut) & np.isfinite(past))[0]
+        if len(tr) < min_train or not len(te):
+            continue
+        if on_status:
+            on_status(f"滾動回測第 {i + 1}/{len(edges) - 1} 段：訓練 {len(tr)} 筆，測試 "
+                      f"{frame.index[a].date()}–{frame.index[b - 1].date()}")
+        m = new_model(p, ds)
+        train_model(m, ds, p, tr, should_stop=should_stop)
+        mu, sd = (float(v[0]) for v in m.multi_stats)
+        pred = m.predict(ds.X[te])[:, 0] * sd + mu
+        e_m, e_n = np.abs(pred - fut[te]), np.abs(past[te] - fut[te])
+        em.append(e_m)
+        en.append(e_n)
+        per.append({"fold": i + 1, "start": str(frame.index[a].date()), "end": str(frame.index[b - 1].date()),
+                    "n": int(len(te)), "err": float(_rel_err(e_m)), "naive_err": float(_rel_err(e_n))})
+    nan = float("nan")
+    if not em:
+        return {"roll_target": "vol", "roll_err": nan, "roll_naive_err": nan, "roll_win": nan, "roll_n": 0,
+                "roll_n_eff": 0, "roll_p": nan, "roll_horizon": H, "roll_folds": per}
+    e_m, e_n = np.concatenate(em), np.concatenate(en)
+    pick = np.arange(0, len(e_m), H)             # non-overlapping H-day windows
+    d = e_n[pick] - e_m[pick]                    # > 0: the model was closer
+    n_eff = len(d)
+    pv = nan
+    if n_eff >= 2 and d.std(ddof=1) > 0:
+        z = d.mean() / (d.std(ddof=1) / math.sqrt(n_eff))
+        pv = 0.5 * math.erfc(z / math.sqrt(2))
+    return {"roll_target": "vol", "roll_err": float(_rel_err(e_m)), "roll_naive_err": float(_rel_err(e_n)),
+            "roll_win": float(np.mean(d > 0) * 100), "roll_n": int(len(e_m)), "roll_n_eff": int(n_eff),
+            "roll_p": float(pv), "roll_horizon": H, "roll_folds": per}
+
+
+def _rel_err(log_err: np.ndarray) -> float:
+    """平均相對誤差（%）：絕對對數誤差換回「差了幾 %」。"""
+    return float(np.mean(np.expm1(np.abs(log_err))) * 100) if len(log_err) else float("nan")

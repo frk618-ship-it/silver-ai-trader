@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import itertools
 import random
 import time
 from dataclasses import dataclass, field
@@ -26,7 +27,8 @@ SPACE = {
     "batch_size": [16, 32, 64],
     "directional_lambda": [0.0, 0.1, 0.2, 0.3, 0.5],
     "huber_delta": [0.5, 1.0, 1.5],
-    "lr": [0.0005, 0.001, 0.002, 0.003],
+    "lr": [0.0003, 0.0005, 0.001, 0.002, 0.003],
+    "depth": [1, 2, 3],          # 網路層數（RNN 層數；Transformer / TimesFM 區塊數）
 }
 GRID = [
     dict(algorithm="BiGRU", lookback=10, layers=32, directional_lambda=0.3, batch_size=32, lr=0.001, huber_delta=1.0),
@@ -55,7 +57,7 @@ class Trial:
     def row(self) -> dict:
         p = self.params
         return {"#": self.idx, "演算法": p.algorithm, "預測目標": config.PRED_TARGETS.get(p.pred_target, p.pred_target).split("（")[0],
-                "Lookback": p.lookback, "單元": p.layers, "Batch": p.batch_size,
+                "Lookback": p.lookback, "單元": p.layers, "層數": p.depth or "預設", "Batch": p.batch_size,
                 "α": p.directional_lambda, "LR": p.lr, "因子數": sum(self.factors.values()) + 1,
                 "驗證 DA%": round(self.da, 2), "驗證 Loss": round(self.loss, 5), "Epochs": self.epochs,
                 "秒": round(self.seconds, 1)}
@@ -73,9 +75,21 @@ def _with_target(p: TrainParams, target: str) -> TrainParams:
     return p
 
 
+def key_grid(keys: list[str], seed: int | None = None) -> list[dict]:
+    """搜尋指定參數時的所有組合（打亂順序，試驗數比組合少時也能涵蓋各種值）。"""
+    combos = [dict(zip(keys, v)) for v in itertools.product(*(SPACE[k] for k in keys))]
+    random.Random(seed).shuffle(combos)
+    return combos
+
+
 def _generate(i: int, cfg: SearchConfig, base: TrainParams, base_f: dict, prev: list[Trial], rng: random.Random):
     keys = config.OPTIONAL_FACTOR_KEYS
     targets = search_targets(cfg, base)
+    if cfg.keys:
+        # 只搜尋指定的參數：其他參數與因子沿用 base，逐一走過所有組合
+        combos = key_grid(list(cfg.keys), cfg.seed)
+        tp = combos[i % len(combos)]
+        return _with_target(TrainParams.from_dict({**base.to_dict(), **tp}), targets[0]), dict(base_f)
     if cfg.strategy == "grid":
         # 預測目標輪流換，每個目標都走過同一套網格
         g = GRID[(i // len(targets)) % len(GRID)]
@@ -118,7 +132,7 @@ def run_trial(frame: pd.DataFrame, p: TrainParams, factors: dict, cfg: SearchCon
     import torch
 
     with torch.no_grad():
-        if p.pred_target == "multi":
+        if p.pred_target in ("multi", "vol"):
             from .training import _multi_rows
             keep, Ynp = _multi_rows(m, val, np.arange(len(val.X)))
         else:

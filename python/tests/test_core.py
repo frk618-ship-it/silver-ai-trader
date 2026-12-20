@@ -118,7 +118,11 @@ def test_pipeline_train_then_predict(md, target):
         assert r.future_probs is not None and r.t1_confidence is not None
     r2 = pipeline.run(md, TrainParams(future_days=2), config.default_factors(), "predict")
     assert r2.model_source == "冠軍模型" and len(r2.future_prices) == 2
-    assert agent.table("predictions").shape[0] == 5
+    if target == "vol":      # 波動模型沒有價格預測可對帳；改看波動預測
+        assert agent.table("predictions").shape[0] == 0
+        assert r.vol_daily and np.isfinite(r.vol_daily) and r2.vol_daily and r2.vol_daily > 0
+    else:
+        assert agent.table("predictions").shape[0] == 5
 
 
 def test_resume_and_early_stop(md):

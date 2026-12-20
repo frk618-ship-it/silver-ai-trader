@@ -82,6 +82,7 @@ class RunResult:
     seconds: float = 0.0
     messages: list[str] = field(default_factory=list)
     direct_days: int | None = None          # multi: future days output directly (later ones iterated)
+    vol_daily: float | None = None          # vol: predicted daily volatility over the next H days
 
     @property
     def t1_up(self) -> bool:
@@ -99,8 +100,11 @@ class RunResult:
 
 
 def _compatible(meta_cfg: dict, p: TrainParams, ds: Dataset) -> bool:
-    horizon = p.future_days if p.pred_target == "multi" else 1
-    return (meta_cfg.get("algorithm") == p.algorithm and meta_cfg.get("lookback") == p.lookback
+    from .models import resolve_depth, uses_horizon
+
+    horizon = p.future_days if uses_horizon(p.pred_target) else 1
+    return (meta_cfg.get("algorithm") == p.algorithm
+            and resolve_depth(p.algorithm, meta_cfg.get("depth")) == resolve_depth(p.algorithm, p.depth) and meta_cfg.get("lookback") == p.lookback
             and meta_cfg.get("n_feat") == ds.n_features and meta_cfg.get("pred_target") == p.pred_target
             and meta_cfg.get("horizon", 1) == horizon)
 
@@ -320,7 +324,8 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
     agent.add_run(type="predict" if mode == "predict" else "train", algorithm=p.algorithm, pred_target=p.pred_target,
                   da=da, mape=mp, holdout_da=challenger.get("holdout_da"), promoted=promoted, note=verdict or model_source,
                   seconds=seconds)
-    agent.log_predictions(last_date, float(data.last_close), fc.prices, fc.dir_probs, p.algorithm, p.pred_target)
+    if p.pred_target != "vol":       # 波動模型沒有價格預測可對帳
+        agent.log_predictions(last_date, float(data.last_close), fc.prices, fc.dir_probs, p.algorithm, p.pred_target)
     agent.resolve_predictions({d.date().isoformat(): float(v) for d, v in md.frame["price"].items()})
 
     return RunResult(mode=mode, params=p, factors=factors, dates=ds.dates[ds.target_idx], actual=actual,
@@ -328,4 +333,4 @@ def run(md: MarketData, p: TrainParams, factors: dict[str, bool], mode: str = "t
                      future_probs=fc.dir_probs, last_close=data.last_close, da=da, mape=mp, influence=infl,
                      holdout_start=train_end, challenger=challenger, champion=champ_score, promoted=promoted,
                      verdict=verdict, train=train_res, cv=cv, model_source=model_source, seconds=seconds,
-                     messages=msgs, direct_days=fc.direct_days)
+                     messages=msgs, direct_days=fc.direct_days, vol_daily=fc.vol_daily)

@@ -94,6 +94,7 @@ PRED_TARGETS = {
     "dual": "雙頭（價格＋方向）",
     "logreturn": "對數報酬率",
     "multi": "多日報酬率（直接預測 T+1…T+N）",
+    "vol": "波動率（未來 N 個交易日的實現波動）",
 }
 
 
@@ -105,7 +106,8 @@ class TrainParams:
     # 預設「多日報酬率」：一次直接預測 T+1…T+N 的累積報酬率，不靠逐日遞迴（遞迴時其他因子停在今天，越往後越失真）
     pred_target: str = "multi"
     lookback: int = 10
-    layers: int = 32
+    layers: int = 32               # 每層的隱藏單元數
+    depth: int = 0                 # 網路層數（RNN 疊幾層；Transformer / TimesFM 疊幾個區塊）；0 = 演算法預設
     epochs: int = 400
     batch_size: int = 32
     lr: float = 0.001
@@ -165,6 +167,8 @@ class SearchConfig:
     seed: int | None = None
     # 要搜尋的預測目標；None / 空 = 只用目前訓練設定的預測目標
     targets: list[str] | None = None
+    # 只搜尋這些參數（search.SPACE 的鍵）；None = 全部
+    keys: list[str] | None = None
 
 
 LIVE_QUOTE_MAX_AGE_HOURS = 96          # 涵蓋週末＋假日休市

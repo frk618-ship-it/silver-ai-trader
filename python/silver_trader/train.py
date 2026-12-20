@@ -54,9 +54,46 @@ def apply_factor_spec(factors: dict[str, bool], spec: str | None) -> dict[str, b
     return out
 
 
+def search_params(md, p, factors: dict[str, bool], trials: int, keys: list[str]) -> tuple[object, list[dict]]:
+    """在滾動回測區段之前的資料上搜尋 ``keys``（例如學習率與層數），回傳 (套用最佳組合的參數, 試驗紀錄)。
+
+    只用滾動回測測試段之前的資料：搜尋挑參數時看過的資料不會再拿來判定晉升，避免「挑到剛好碰上」。
+    依驗證段 loss 排名（波動目標沒有方向命中率可比）。
+    """
+    from . import search
+    from .config import SearchConfig, TrainParams
+    from .training import ROLL_TEST_FRAC
+
+    unknown = [k for k in keys if k not in search.SPACE]
+    if unknown:
+        raise ValueError(f"未知的搜尋參數：{', '.join(unknown)}（可用：{', '.join(search.SPACE)}）")
+    frame = md.recent(p.history_years).frame
+    frame = frame.iloc[: int(len(frame) * (1 - ROLL_TEST_FRAC))]
+    cfg = SearchConfig(strategy="random", metric="loss", max_trials=trials, search_epochs=min(p.epochs, 150),
+                       max_samples=None, patience=15, seed=p.seed if p.seed is not None else 0, keys=keys)
+    print(f"參數搜尋：{', '.join(keys)}，{trials} 組，資料 {frame.index[0].date()}–{frame.index[-1].date()}", flush=True)
+
+    def show(i, t, best):
+        if t is None:
+            print(f"  試驗 {i + 1}：失敗", flush=True)
+        else:
+            vals = "、".join(f"{k}={getattr(t.params, k)}" for k in keys)
+            print(f"  試驗 {i + 1}：{vals} → 驗證 loss {t.loss:.5f}", flush=True)
+
+    trials_ = search.run_search(frame, p, factors, cfg, on_trial=show)
+    best = search.best_trial(trials_, "loss")
+    log = [{**{k: getattr(t.params, k) for k in keys}, "val_loss": _clean(t.loss), "epochs": t.epochs} for t in trials_]
+    if best is None:
+        print("參數搜尋沒有成功的試驗，沿用原本的參數", flush=True)
+        return p, log
+    chosen = {k: getattr(best.params, k) for k in keys}
+    print(f"最佳組合：{chosen}（驗證 loss {best.loss:.5f}）", flush=True)
+    return TrainParams.from_dict({**p.to_dict(), **chosen}), log
+
+
 def train(overrides: dict, store=None, home: Path | None = None, upload: bool = True,
-          factor_spec: str | None = None) -> dict:
-    """訓練並（預設）備份；回傳摘要。factor_spec 見 apply_factor_spec。"""
+          factor_spec: str | None = None, search_trials: int = 0, search_keys: list[str] | None = None) -> dict:
+    """訓練並（預設）備份；回傳摘要。factor_spec 見 apply_factor_spec；search_trials > 0 時先搜尋 search_keys。"""
     from . import config, market, pipeline, storage
     from .config import TrainParams
     from .export import _store
@@ -86,6 +123,9 @@ def train(overrides: dict, store=None, home: Path | None = None, upload: bool = 
         print(f"因子（{basis}{'＋命令列' if factor_spec else ''}）：{', '.join(k for k, v in factors.items() if v)}", flush=True)
 
         md = market.load_market()
+        search_log = None
+        if search_trials > 0:
+            p, search_log = search_params(md, p, factors, search_trials, search_keys or ["lr", "depth"])
         r = pipeline.run(md, p, factors, "train_new", on_status=lambda m: print(m, flush=True))
         pipeline.save_settings(p, factors)       # App 下次的預設也跟著改
         uploaded = False
@@ -106,6 +146,7 @@ def train(overrides: dict, store=None, home: Path | None = None, upload: bool = 
             "epochs_run": r.train.epochs_run if r.train else 0,
             "seconds": round(r.seconds, 1),
             "uploaded": uploaded,
+            "search": search_log,
         }
     finally:
         if old is None:
@@ -126,6 +167,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lookback", type=int, help="時間窗天數（Chronos 至少 32）")
     ap.add_argument("--history-years", type=float, help="使用資料年數（滾動回測也在這段資料內）")
     ap.add_argument("--epochs", type=int)
+    ap.add_argument("--lr", type=float, help="學習率")
+    ap.add_argument("--depth", type=int, help="網路層數（0 = 演算法預設）")
+    ap.add_argument("--search-trials", type=int, default=0, help="先做參數搜尋的組數（0 = 不搜尋）")
+    ap.add_argument("--search-keys", default="lr,depth", help="要搜尋的參數，逗號分隔（預設 lr,depth）")
     ap.add_argument("--seed", type=int)
     ap.add_argument("--factors", help="因子：all = 全部；+a,-b = 以冠軍的因子為底增減；a,b = 只用這些")
     ap.add_argument("--no-upload", action="store_true", help="只訓練，不備份")
@@ -133,9 +178,11 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     overrides = {"future_days": args.future_days, "algorithm": args.algorithm, "pred_target": args.pred_target,
                  "lookback": args.lookback, "epochs": args.epochs, "seed": args.seed,
-                 "history_years": args.history_years}
+                 "history_years": args.history_years, "lr": args.lr, "depth": args.depth}
+    keys = [k.strip() for k in (args.search_keys or "").split(",") if k.strip()]
     try:
-        out = train(overrides, upload=not args.no_upload, factor_spec=args.factors)
+        out = train(overrides, upload=not args.no_upload, factor_spec=args.factors,
+                    search_trials=args.search_trials, search_keys=keys)
     except Exception as e:  # noqa: BLE001
         print(f"訓練失敗：{e}", file=sys.stderr)
         return 1

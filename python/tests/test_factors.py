@@ -104,8 +104,8 @@ def test_cli_passes_history_years_and_factors(monkeypatch):
     from silver_trader import train as train_cli
     seen = {}
 
-    def fake_train(overrides, upload=True, factor_spec=None):
-        seen.update(overrides=overrides, upload=upload, factor_spec=factor_spec)
+    def fake_train(overrides, upload=True, factor_spec=None, **kw):
+        seen.update(overrides=overrides, upload=upload, factor_spec=factor_spec, **kw)
         return {}
 
     monkeypatch.setattr(train_cli, "train", fake_train)

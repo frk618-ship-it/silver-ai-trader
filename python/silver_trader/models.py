@@ -7,7 +7,18 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-OUTPUT_UNITS = {"price": 1, "direction": 1, "dual": 2, "logreturn": 1}   # multi：輸出 horizon 個單元
+OUTPUT_UNITS = {"price": 1, "direction": 1, "dual": 2, "logreturn": 1, "vol": 1}   # multi：輸出 horizon 個單元
+# 每種演算法原本的層數（depth=0 或舊模型檔沒有 depth 時用這個，舊權重才載得回來）
+DEFAULT_DEPTH = {"BiGRU": 2, "LSTM": 2, "Transformer": 1, "TimesFM": 2}
+
+
+def resolve_depth(algorithm: str, depth: int | None) -> int:
+    return int(depth) if depth and int(depth) > 0 else DEFAULT_DEPTH.get(algorithm, 2)
+
+
+def uses_horizon(pred_target: str) -> bool:
+    """Targets defined over the next H days (the model is trained for one fixed H)."""
+    return pred_target in ("multi", "vol")
 
 
 def output_units(pred_target: str, horizon: int = 1) -> int:
@@ -15,11 +26,12 @@ def output_units(pred_target: str, horizon: int = 1) -> int:
 
 
 class BiGRUNet(nn.Module):
-    """兩層雙向 GRU，層間 dropout 0.3；取兩方向最後狀態串接。"""
+    """多層雙向 GRU（預設兩層），層間 dropout 0.3；取兩方向最後狀態串接。"""
 
-    def __init__(self, n_feat: int, units: int):
+    def __init__(self, n_feat: int, units: int, depth: int = 2):
         super().__init__()
-        self.rnn = nn.GRU(n_feat, units, num_layers=2, batch_first=True, bidirectional=True, dropout=0.3)
+        self.rnn = nn.GRU(n_feat, units, num_layers=depth, batch_first=True, bidirectional=True,
+                          dropout=0.3 if depth > 1 else 0.0)
         self.out_dim = units * 2
 
     def forward(self, x):
@@ -28,9 +40,9 @@ class BiGRUNet(nn.Module):
 
 
 class LSTMNet(nn.Module):
-    def __init__(self, n_feat: int, units: int):
+    def __init__(self, n_feat: int, units: int, depth: int = 2):
         super().__init__()
-        self.rnn = nn.LSTM(n_feat, units, num_layers=2, batch_first=True, dropout=0.3)
+        self.rnn = nn.LSTM(n_feat, units, num_layers=depth, batch_first=True, dropout=0.3 if depth > 1 else 0.0)
         self.out_dim = units
 
     def forward(self, x):
@@ -39,23 +51,34 @@ class LSTMNet(nn.Module):
 
 
 class TransformerNet(nn.Module):
-    """Dense → Conv1D 殘差 → LayerNorm → FFN 殘差 → LayerNorm → 全域平均池化。"""
+    """Dense → [Conv1D 殘差 → LayerNorm → FFN 殘差 → LayerNorm] × depth → 全域平均池化。"""
 
-    def __init__(self, n_feat: int, units: int):
+    def __init__(self, n_feat: int, units: int, depth: int = 1):
         super().__init__()
-        ff = min(units * 2, 128)
         self.inp = nn.Linear(n_feat, units)
-        self.conv = nn.Conv1d(units, units, kernel_size=3, padding=1)
-        self.ln1 = nn.LayerNorm(units, eps=1e-6)
-        self.ff = nn.Sequential(nn.Linear(units, ff), nn.ReLU(), nn.Dropout(0.1), nn.Linear(ff, units))
-        self.ln2 = nn.LayerNorm(units, eps=1e-6)
+        # the first block keeps its original attribute names so older one-block weights still load
+        self.conv, self.ln1, self.ff, self.ln2 = self._block(units)
+        self.more = nn.ModuleList([nn.ModuleList(self._block(units)) for _ in range(max(0, depth - 1))])
         self.out_dim = units
+
+    @staticmethod
+    def _block(units: int):
+        ff = min(units * 2, 128)
+        return (nn.Conv1d(units, units, kernel_size=3, padding=1), nn.LayerNorm(units, eps=1e-6),
+                nn.Sequential(nn.Linear(units, ff), nn.ReLU(), nn.Dropout(0.1), nn.Linear(ff, units)),
+                nn.LayerNorm(units, eps=1e-6))
+
+    @staticmethod
+    def _apply(x, conv, ln1, ff, ln2):
+        a = F.relu(conv(x.transpose(1, 2)).transpose(1, 2))
+        x = ln1(x + a)
+        return ln2(x + ff(x))
 
     def forward(self, x):
         x = F.relu(self.inp(x))
-        a = F.relu(self.conv(x.transpose(1, 2)).transpose(1, 2))
-        x = self.ln1(x + a)
-        x = self.ln2(x + self.ff(x))
+        x = self._apply(x, self.conv, self.ln1, self.ff, self.ln2)
+        for blk in self.more:
+            x = self._apply(x, *blk)
         return x.mean(dim=1)
 
 
@@ -80,7 +103,7 @@ class _CausalBlock(nn.Module):
 class TimesFMNet(nn.Module):
     """TimesFM 風格 decoder-only：patch 化 → 殘差輸入塊 → 2 層因果注意力 → 取最後 patch → 殘差輸出塊。"""
 
-    def __init__(self, n_feat: int, units: int, lookback: int):
+    def __init__(self, n_feat: int, units: int, lookback: int, depth: int = 2):
         super().__init__()
         d = units
         ff = min(d * 2, 128)
@@ -92,7 +115,7 @@ class TimesFMNet(nn.Module):
         self.n_patch = lookback // self.patch
         pin = self.patch * n_feat
         self.in_hidden, self.in_proj, self.in_skip = nn.Linear(pin, d), nn.Linear(d, d), nn.Linear(pin, d)
-        self.blocks = nn.ModuleList([_CausalBlock(d, ff) for _ in range(2)])
+        self.blocks = nn.ModuleList([_CausalBlock(d, ff) for _ in range(depth)])
         self.out_hidden, self.out_proj, self.out_skip = nn.Linear(d, d), nn.Linear(d, d), nn.Linear(d, d)
         self.out_dim = d
 
@@ -107,20 +130,23 @@ class TimesFMNet(nn.Module):
 
 
 class SilverModel(nn.Module):
-    def __init__(self, algorithm: str, lookback: int, n_feat: int, units: int, pred_target: str, horizon: int = 1):
+    def __init__(self, algorithm: str, lookback: int, n_feat: int, units: int, pred_target: str, horizon: int = 1,
+                 depth: int | None = None):
         super().__init__()
-        self.horizon = max(1, int(horizon)) if pred_target == "multi" else 1
-        self.multi_stats = None   # 多日目標的 (各欄平均, 各欄標準差)，訓練時決定、隨模型存檔
+        self.horizon = max(1, int(horizon)) if uses_horizon(pred_target) else 1
+        # 多日 / 波動目標的 (各欄平均, 各欄標準差)，訓練時決定、隨模型存檔
+        self.multi_stats = None
+        depth = resolve_depth(algorithm, depth)
         self.config = dict(algorithm=algorithm, lookback=lookback, n_feat=n_feat, units=units, pred_target=pred_target,
-                           horizon=self.horizon)
+                           horizon=self.horizon, depth=depth)
         if algorithm == "BiGRU":
-            self.body = BiGRUNet(n_feat, units)
+            self.body = BiGRUNet(n_feat, units, depth)
         elif algorithm == "LSTM":
-            self.body = LSTMNet(n_feat, units)
+            self.body = LSTMNet(n_feat, units, depth)
         elif algorithm == "Transformer":
-            self.body = TransformerNet(n_feat, units)
+            self.body = TransformerNet(n_feat, units, depth)
         elif algorithm == "TimesFM":
-            self.body = TimesFMNet(n_feat, units, lookback)
+            self.body = TimesFMNet(n_feat, units, lookback, depth)
         else:
             raise ValueError(f"未知的演算法：{algorithm}")
         self.head = nn.Linear(self.body.out_dim, output_units(pred_target, self.horizon))
@@ -149,7 +175,7 @@ class SilverModel(nn.Module):
 
 
 def build_model(algorithm: str, lookback: int, n_feat: int, units: int, pred_target: str,
-                horizon: int = 1, **extra) -> SilverModel:
+                horizon: int = 1, depth: int | None = None, **extra) -> SilverModel:
     """Neural models are SilverModel; LightGBM / Chronos come from tabular (same predict interface).
 
     ``extra`` carries settings only the non-neural models use (price_range, chronos_model, rounds).
@@ -158,7 +184,7 @@ def build_model(algorithm: str, lookback: int, n_feat: int, units: int, pred_tar
 
     if algorithm in tabular.NON_NEURAL:
         return tabular.build(algorithm, lookback, n_feat, units, pred_target, horizon, **extra)
-    return SilverModel(algorithm, lookback, n_feat, units, pred_target, horizon)
+    return SilverModel(algorithm, lookback, n_feat, units, pred_target, horizon, depth)
 
 
 def save_model(model: SilverModel, path, meta: dict | None = None) -> None:
@@ -172,7 +198,7 @@ def load_model(path) -> tuple[SilverModel, dict]:
     c = ck["config"]
     extra = {k: c[k] for k in ("price_range", "chronos_model", "rounds") if k in c}
     m = build_model(c["algorithm"], c["lookback"], c["n_feat"], c["units"], c["pred_target"], c.get("horizon", 1),
-                    **extra)
+                    depth=c.get("depth"), **extra)
     m.load_state_dict(ck["state"])
     if c.get("multi_stats"):
         m.set_multi_stats(*c["multi_stats"])
