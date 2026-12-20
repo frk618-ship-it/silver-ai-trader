@@ -125,6 +125,8 @@ class TrainParams:
     validation_mode: str = "none"   # none | kfold
     k_folds: int = 5
     early_stop_patience: int = 0    # 0 = 關閉
+    # vol only: learn the change from the past-H-day volatility (log ratio) instead of the level
+    vol_residual: bool = False
     seed: int | None = None
 
     def to_dict(self) -> dict:

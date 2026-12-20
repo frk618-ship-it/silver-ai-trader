@@ -168,8 +168,11 @@ def _vol_rows(model: SilverModel, ds: Dataset, idx: np.ndarray) -> tuple[np.ndar
     H = model.horizon
     if len(idx) == 0:
         return idx, np.empty((0, 1), dtype=np.float32)
-    fut, _ = ds.vol_targets(H)
-    keep = idx[(idx + H - 1 <= idx.max()) & np.isfinite(fut[idx])]
+    fut, past = ds.vol_targets(H)
+    ok = np.isfinite(fut[idx]) & (np.isfinite(past[idx]) if model.vol_residual else True)
+    keep = idx[(idx + H - 1 <= idx.max()) & ok]
+    if model.vol_residual:
+        fut = fut - past                         # learn log(future vol / past vol)
     if model.multi_stats is None:
         r = fut[keep]
         mu = float(r.mean()) if len(r) else 0.0
@@ -185,8 +188,11 @@ def new_model(p: TrainParams, ds: Dataset) -> SilverModel:
     if p.pred_target == "vol" and p.algorithm in tabular.NON_NEURAL:
         raise ValueError(f"波動目標只支援神經網路模型（{p.algorithm} 不支援）")
     set_seed(p.seed)
-    return build_model(p.algorithm, p.lookback, ds.n_features, p.layers, p.pred_target, horizon=p.future_days,
-                       depth=p.depth, price_range=[ds.price_scaler.min, ds.price_scaler.max])
+    m = build_model(p.algorithm, p.lookback, ds.n_features, p.layers, p.pred_target, horizon=p.future_days,
+                    depth=p.depth, price_range=[ds.price_scaler.min, ds.price_scaler.max])
+    if p.pred_target == "vol" and p.vol_residual:
+        m.set_vol_residual(True)
+    return m
 
 
 def walk_forward_cv(ds: Dataset, p: TrainParams, on_fold: Callable[[int, int, str], None] | None = None,
@@ -338,7 +344,7 @@ def _rolling_vol(frame, p: TrainParams, factors: dict[str, bool], folds: int, te
         m = new_model(p, ds)
         train_model(m, ds, p, tr, should_stop=should_stop)
         mu, sd = (float(v[0]) for v in m.multi_stats)
-        pred = m.predict(ds.X[te])[:, 0] * sd + mu
+        pred = m.predict(ds.X[te])[:, 0] * sd + mu + (past[te] if m.vol_residual else 0.0)
         e_m, e_n = np.abs(pred - fut[te]), np.abs(past[te] - fut[te])
         em.append(e_m)
         en.append(e_n)

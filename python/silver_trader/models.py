@@ -151,6 +151,12 @@ class SilverModel(nn.Module):
             raise ValueError(f"未知的演算法：{algorithm}")
         self.head = nn.Linear(self.body.out_dim, output_units(pred_target, self.horizon))
         self.pred_target = pred_target
+        self.vol_residual = False
+
+    def set_vol_residual(self, flag: bool) -> None:
+        """vol target: the output is log(future vol / past-H-day vol) instead of log(future vol)."""
+        self.vol_residual = bool(flag) and self.pred_target == "vol"
+        self.config["vol_residual"] = self.vol_residual
 
     def set_multi_stats(self, mu, sd) -> None:
         self.multi_stats = ([float(v) for v in mu], [float(v) for v in sd])
@@ -202,5 +208,7 @@ def load_model(path) -> tuple[SilverModel, dict]:
     m.load_state_dict(ck["state"])
     if c.get("multi_stats"):
         m.set_multi_stats(*c["multi_stats"])
+    if c.get("vol_residual"):
+        m.set_vol_residual(True)
     m.eval()
     return m, ck.get("meta", {})

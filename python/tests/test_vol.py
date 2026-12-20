@@ -89,3 +89,46 @@ def test_cli_passes_search_options(monkeypatch):
     assert train_cli.main(["--pred-target", "vol", "--search-trials", "6", "--lr", "0.002", "--no-upload"]) == 0
     assert seen["search_trials"] == 6 and seen["search_keys"] == ["lr", "depth"]
     assert seen["overrides"]["pred_target"] == "vol" and seen["overrides"]["lr"] == 0.002
+
+
+def test_vol_change_model_is_based_on_past_vol(tmp_path):
+    from silver_trader.predict import vol_daily
+
+    m = build_model("BiGRU", 10, 1, 8, "vol", horizon=5, depth=1)
+    m.set_vol_residual(True)
+    m.set_multi_stats([0.0], [1.0])
+    torch.nn.init.zeros_(m.head.weight)
+    torch.nn.init.zeros_(m.head.bias)
+    save_model(m, tmp_path / "m.pt")
+    m2, _ = load_model(tmp_path / "m.pt")
+    assert m2.vol_residual
+    X = np.random.default_rng(0).normal(size=(3, 10, 1)).astype(np.float32)
+    past = np.log([0.01, 0.02, 0.03])
+    assert np.allclose(vol_daily(m2, X, past), [0.01, 0.02, 0.03], atol=1e-6)   # zero change = naive guess
+    with pytest.raises(ValueError):
+        vol_daily(m2, X)
+    assert not build_model("BiGRU", 10, 1, 8, "multi", horizon=5).config.get("vol_residual")
+
+
+def test_live_past_vol_uses_the_last_h_returns():
+    prices = 30 * np.exp(np.cumsum(np.r_[0, np.tile([0.02, -0.02], 30)]))
+    ds = build_dataset(_frame(prices), 5, {})
+    assert np.exp(ds.live_past_vol(5)) == pytest.approx(0.02)
+
+
+@pytest.mark.strict_promotion
+def test_rolling_vol_change_model(monkeypatch):
+    fakes.install(monkeypatch)
+    frame = market.load_market().frame
+    p = TrainParams(pred_target="vol", future_days=5, epochs=3, seed=1, lookback=10, vol_residual=True)
+    roll = rolling_eval(frame, p, {"rv20": True}, folds=2)
+    assert roll["roll_n_eff"] > 0 and np.isfinite(roll["roll_err"])
+
+
+def test_cli_vol_residual_flag(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(train_cli, "train", lambda overrides, **kw: seen.update(overrides=overrides) or {})
+    train_cli.main(["--pred-target", "vol", "--vol-residual", "--no-upload"])
+    assert seen["overrides"]["vol_residual"] is True
+    train_cli.main(["--pred-target", "vol", "--no-upload"])
+    assert seen["overrides"]["vol_residual"] is None

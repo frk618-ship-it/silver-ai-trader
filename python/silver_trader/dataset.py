@@ -99,6 +99,17 @@ class Dataset:
         with np.errstate(invalid="ignore"):
             return 0.5 * np.log(np.maximum(fut, floor)), 0.5 * np.log(np.maximum(past, floor))
 
+    def live_past_vol(self, horizon: int) -> float:
+        """Log realized vol of the last H daily returns, ending at the newest day (the base for live forecasts)."""
+        H = max(1, int(horizon))
+        P = np.asarray(self.prices, dtype=float)
+        if len(P) < H + 1:
+            return float("nan")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = np.log(P[-H:] / P[-H - 1:-1])
+        r = np.where(np.isfinite(r), r, 0.0)
+        return float(0.5 * np.log(max(float(np.mean(r * r)), 1e-10)))
+
     def target_array(self, pred_target: str, horizon: int = 1, stats: tuple | None = None) -> np.ndarray:
         if pred_target == "multi":
             return self.multi_targets(horizon, stats)[0]

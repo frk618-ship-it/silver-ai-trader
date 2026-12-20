@@ -80,10 +80,19 @@ class Forecast:
     vol_daily: float | None = None      # vol: predicted daily volatility over the next H days (log-return std)
 
 
-def vol_daily(model: SilverModel, X: np.ndarray) -> np.ndarray:
-    """波動模型的預測：未來 H 天的日波動（對數報酬標準差，例如 0.02 = 2%/日）。"""
+def vol_daily(model: SilverModel, X: np.ndarray, past: np.ndarray | float | None = None) -> np.ndarray:
+    """波動模型的預測：未來 H 天的日波動（對數報酬標準差，例如 0.02 = 2%/日）。
+
+    A change model (``vol_residual``) predicts log(future / past) and needs ``past``, the log vol of the H days
+    before each window's target day.
+    """
     mu, sd = _multi_stats(model)
-    return np.exp(model.predict(X)[:, 0] * sd[0] + mu[0])
+    out = model.predict(X)[:, 0] * sd[0] + mu[0]
+    if getattr(model, "vol_residual", False):
+        if past is None:
+            raise ValueError("波動變化模型需要前 H 日的波動")
+        out = out + np.asarray(past, dtype=float)
+    return np.exp(out)
 
 
 def forecast(model: SilverModel, ds: Dataset, days: int) -> Forecast:
@@ -99,7 +108,7 @@ def forecast(model: SilverModel, ds: Dataset, days: int) -> Forecast:
     t = model.pred_target
     last_price = _last_price(ds)
     if t == "vol":
-        return Forecast(np.full(int(days), last_price, dtype=float), None, None, float(vol_daily(model, win[None])[0]))
+        return Forecast(np.full(int(days), last_price, dtype=float), None, None, float(vol_daily(model, win[None], ds.live_past_vol(model.horizon))[0]))
     if t == "multi":
         mu, sd = _multi_stats(model)
         H = model.horizon
@@ -216,7 +225,7 @@ def _score_vol_holdout(model: SilverModel, sub: Dataset) -> dict:
     out = {"holdout_da": nan, "holdout_mape": nan, "holdout_n": int(ok.sum()), "holdout_up": nan, "horizon": H,
            "holdout_vol_err": nan, "holdout_vol_naive_err": nan}
     if ok.any():
-        pred = np.log(vol_daily(model, sub.X[ok]))
+        pred = np.log(vol_daily(model, sub.X[ok], past[ok]))
         out["holdout_vol_err"] = float(np.mean(np.expm1(np.abs(pred - fut[ok]))) * 100)
         out["holdout_vol_naive_err"] = float(np.mean(np.expm1(np.abs(past[ok] - fut[ok]))) * 100)
     return out

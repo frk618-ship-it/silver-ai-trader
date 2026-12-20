@@ -173,12 +173,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--search-keys", default="lr,depth", help="要搜尋的參數，逗號分隔（預設 lr,depth）")
     ap.add_argument("--seed", type=int)
     ap.add_argument("--factors", help="因子：all = 全部；+a,-b = 以冠軍的因子為底增減；a,b = 只用這些")
+    ap.add_argument("--vol-residual", action="store_true",
+                    help="波動目標改學「相對前 H 日波動的變化」（以前 H 日波動為底）")
     ap.add_argument("--no-upload", action="store_true", help="只訓練，不備份")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     overrides = {"future_days": args.future_days, "algorithm": args.algorithm, "pred_target": args.pred_target,
                  "lookback": args.lookback, "epochs": args.epochs, "seed": args.seed,
-                 "history_years": args.history_years, "lr": args.lr, "depth": args.depth}
+                 "history_years": args.history_years, "lr": args.lr, "depth": args.depth,
+                 "vol_residual": True if args.vol_residual else None}
     keys = [k.strip() for k in (args.search_keys or "").split(",") if k.strip()]
     try:
         out = train(overrides, upload=not args.no_upload, factor_spec=args.factors,
