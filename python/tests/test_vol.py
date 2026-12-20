@@ -165,3 +165,15 @@ def test_cli_layers(monkeypatch):
     monkeypatch.setattr(train_cli, "train", lambda overrides, **kw: seen.update(overrides=overrides) or {})
     train_cli.main(["--layers", "32", "--no-upload"])
     assert seen["overrides"]["layers"] == 32
+
+
+def test_vol_block_uses_the_model_horizon():
+    from types import SimpleNamespace
+
+    from silver_trader import export
+
+    prices = 30 * np.exp(np.cumsum(np.r_[0, np.full(10, 0.01), np.tile([0.03, -0.03], 3)]))
+    md = SimpleNamespace(frame=_frame(prices))
+    r = SimpleNamespace(params=TrainParams(future_days=20), vol_daily=0.02, challenger={})
+    v = export._vol_block(r, md, 5)
+    assert v["horizon"] == 5 and v["naive_daily"] == pytest.approx(0.03, rel=1e-6)

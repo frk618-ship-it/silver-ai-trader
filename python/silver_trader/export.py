@@ -75,12 +75,13 @@ def _rolling(r: dict | None) -> dict | None:
             "horizon": r.get("roll_horizon"), "folds": len(r.get("roll_folds") or [])}
 
 
-def _vol_block(r, md) -> dict:
+def _vol_block(r, md, horizon: int | None = None) -> dict:
     import math
 
     import numpy as np
 
-    H = int(r.params.future_days)
+    # the model's own horizon (the forecast run asks for more days than the vol model was trained on)
+    H = int(horizon or r.params.future_days)
     px = md.frame["price"].to_numpy(dtype=float)[-(H + 1):]
     lr = np.diff(np.log(px))
     naive = float(np.sqrt(np.mean(lr * lr))) if len(lr) else float("nan")
@@ -172,7 +173,7 @@ def build(days: int = 3, top: int = 8, store=None, home: Path | None = None) -> 
                      for i, (d, p) in enumerate(zip(r.future_dates, r.future_prices))],
             "drivers": [{"name": k, "effect": round(float(v), 4)} for k, v in infl],
             # 波動模型：未來 H 個交易日的日波動預測（路徑只是基準價的平線，不是價格預測）
-            "vol": _vol_block(r, md) if r.params.pred_target == "vol" else None,
+            "vol": _vol_block(r, md, mp.future_days) if r.params.pred_target == "vol" else None,
             # 多日模型的因子影響是對最後一天（T+H）的預測價格；其他模型是對隔日
             "drivers_horizon": (r.direct_days or len(r.future_prices)) if r.params.pred_target == "multi" else 1,
             "data_sources": {"real": sum(s.real for s in md.status), "total": len(md.status)},
