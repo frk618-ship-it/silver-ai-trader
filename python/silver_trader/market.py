@@ -147,6 +147,43 @@ def _money_flow(close: np.ndarray, volume: np.ndarray, n: int) -> np.ndarray:
     return out
 
 
+def _silver_iv(idx: pd.DatetimeIndex, hist: dict[str, pd.DataFrame]) -> np.ndarray:
+    """Silver ETF implied vol (Cboe VXSLV). Yahoo only has it from 2022-02; before its first value the gold
+    ETF implied vol (GVZ, same family of index, log-correlation ~0.89) stands in, scaled by the median
+    VXSLV / GVZ ratio over the first year of overlap (only data from then, so later values don't leak back)."""
+    vx = hist.get("^VXSLV")
+    gv = hist.get("^GVZ")
+    vxs = vx["close"] if vx is not None else None
+    gvs = gv["close"] if gv is not None else None
+    if vxs is None or len(vxs) == 0:
+        if gvs is None or len(gvs) == 0:
+            return np.full(len(idx), float(config.FILL_DEFAULTS["^VXSLV"]))
+        return _ffill_on(idx, gvs, config.FILL_DEFAULTS["^GVZ"], seed_first=True) * 1.8
+    vxs = vxs[~vxs.index.duplicated(keep="last")].sort_index()
+    out = _ffill_on(idx, vxs, np.nan)
+    if gvs is not None and len(gvs):
+        gvs = gvs[~gvs.index.duplicated(keep="last")].sort_index()
+        first = vxs.index[0]
+        both = pd.concat([vxs, gvs], axis=1, join="inner").loc[first:first + pd.DateOffset(years=1)]
+        ratio = float((both.iloc[:, 0] / both.iloc[:, 1]).median()) if len(both) else 1.8
+        g = _ffill_on(idx, gvs, config.FILL_DEFAULTS["^GVZ"], seed_first=True)
+        out = np.where(np.isnan(out), g * ratio, out)
+    return np.nan_to_num(out, nan=float(config.FILL_DEFAULTS["^VXSLV"]))
+
+
+def _realized_vol(prices: np.ndarray, n: int) -> np.ndarray:
+    """Annualized realized vol (%) of the last n daily log returns; the first n days use what is there."""
+    lp = np.log(np.where(prices > 0, prices, np.nan))
+    r = np.nan_to_num(np.diff(lp, prepend=lp[0]))
+    c = np.cumsum(np.concatenate([[0.0], r * r]))
+    out = np.zeros(len(prices))
+    for t in range(1, len(prices)):
+        k = min(n, t)
+        out[t] = np.sqrt((c[t + 1] - c[t + 1 - k]) / k * 252) * 100
+    out[0] = out[1] if len(out) > 1 else 0.0
+    return out
+
+
 def build_frame(hist: dict[str, pd.DataFrame], cot: AuxResult, tips: AuxResult, fg: AuxResult,
                 st: AuxResult, gt: AuxResult) -> pd.DataFrame:
     si = hist["SI=F"]
@@ -198,6 +235,9 @@ def build_frame(hist: dict[str, pd.DataFrame], cot: AuxResult, tips: AuxResult, 
     cm = np.full(len(lc), np.nan)
     cm[63:] = lc[63:] - lc[:-63]
     f["copperMom63"] = np.nan_to_num(cm, nan=0.0)
+    f["silverIv"] = _silver_iv(idx, hist)
+    f["gvzPrices"] = col("^GVZ")
+    f["rv20"] = _realized_vol(prices, 20)
     f["priceROC"] = indicators.roc(prices)
     f["ma5Silver"] = indicators.sma(prices, 5)
     f["ma20Silver"] = indicators.sma(prices, 20)
@@ -290,6 +330,8 @@ _SYMBOL_FACTORS = {
     "^VIX": ["vixPrices", "vixRoc"],
     "^TNX": ["tnxPrices"],
     "HG=F": ["copperPrices", "copperGoldRatio", "copperMom63"],
+    "^VXSLV": ["silverIv"],
+    "^GVZ": ["gvzPrices"],
 }
 SOURCE_FACTORS = {config.SYMBOLS[s]: keys for s, keys in _SYMBOL_FACTORS.items()} | {
     "COT 籌碼": ["cotNetPosition", "cotNetPctOi", "cotNetChange4w"],

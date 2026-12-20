@@ -26,13 +26,16 @@ SYMBOLS = {
     "^VIX": "VIX",
     "^TNX": "10 年期殖利率",
     "HG=F": "銅期貨",
+    "^VXSLV": "白銀 ETF 隱含波動率",
+    "^GVZ": "黃金 ETF 隱含波動率",
 }
 STOOQ_MAP = {
     "SI=F": "si.f", "SLV": "slv.us", "GC=F": "gc.f", "CL=F": "cl.f",
     "DX-Y.NYB": "dx.f", "^VIX": "^vix", "^TNX": "10usy.b", "HG=F": "hg.f",
 }
 # 缺資料時的前向填補起始值（與 HTML 版相同）
-FILL_DEFAULTS = {"GC=F": 2000, "CL=F": 75, "DX-Y.NYB": 100, "^VIX": 15, "^TNX": 4.0, "HG=F": 3.5, "SLV": 22}
+FILL_DEFAULTS = {"GC=F": 2000, "CL=F": 75, "DX-Y.NYB": 100, "^VIX": 15, "^TNX": 4.0, "HG=F": 3.5, "SLV": 22,
+                 "^VXSLV": 30, "^GVZ": 16}
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,10 @@ FACTORS: list[Factor] = [
     Factor("slvFlow20", "SLV 資金流代理 (20 日量價淨流向, −1…1)", "白銀"),
     Factor("copperGoldRatio", "銅金比 (HG ÷ GC ×1000, 工業需求)", "跨市場"),
     Factor("copperMom63", "銅 3 個月動能 (對數報酬, 工業需求)", "跨市場"),
+    # option-implied and realized volatility (for the volatility target)
+    Factor("silverIv", "白銀選擇權隱含波動率 (^VXSLV, 2022 前以 ^GVZ 換算)", "波動"),
+    Factor("gvzPrices", "黃金選擇權隱含波動率 (^GVZ)", "波動"),
+    Factor("rv20", "白銀 20 日實現波動 (年化 %)", "波動"),
 ]
 FACTOR_KEYS = [f.key for f in FACTORS]
 OPTIONAL_FACTOR_KEYS = FACTOR_KEYS[1:]

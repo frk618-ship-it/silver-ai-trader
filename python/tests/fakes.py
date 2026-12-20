@@ -12,7 +12,7 @@ import pandas as pd
 
 from silver_trader import sources
 
-BASE = {"SI=F": 30.0, "SLV": 27.5, "GC=F": 2400, "CL=F": 75, "DX-Y.NYB": 104, "^VIX": 16, "^TNX": 4.3, "HG=F": 4.4}
+BASE = {"SI=F": 30.0, "SLV": 27.5, "GC=F": 2400, "CL=F": 75, "DX-Y.NYB": 104, "^VIX": 16, "^TNX": 4.3, "HG=F": 4.4, "^VXSLV": 32, "^GVZ": 17}
 
 
 def make_history(sym: str, days: int = 1300, seed: int = 0) -> pd.DataFrame:
