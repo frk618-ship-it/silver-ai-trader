@@ -117,6 +117,35 @@ def fetch_histories(symbols: list[str], years: int = config.DATA_YEARS) -> tuple
     return data, src
 
 
+SETTLE_TIME = "13:25"        # COMEX silver settlement, New York time
+
+
+def settlements(bars: pd.DataFrame, at: str = SETTLE_TIME) -> pd.Series:
+    """1-minute bars -> price at the settlement time per New York date; unsettled sessions are left out."""
+    s = bars["Close"].dropna()
+    if not len(s):
+        return pd.Series(dtype=float)
+    idx = pd.DatetimeIndex(s.index)
+    s.index = (idx.tz_localize("UTC") if idx.tz is None else idx).tz_convert("America/New_York")
+    s = s.sort_index()
+    due = s.index.normalize() + pd.Timedelta(f"{at}:00")
+    keep = (s.index < due) & (s.index >= due - pd.Timedelta(minutes=30))
+    out = s[keep].groupby(s.index[keep].normalize().tz_localize(None)).last()
+    last = s.index[-1]
+    if last < last.normalize() + pd.Timedelta(f"{at}:00"):      # today's session is still before settlement
+        out = out[out.index < last.normalize().tz_localize(None)]
+    return out
+
+
+def fetch_silver_settlements() -> pd.Series:
+    """Recent settlements of the active silver contract; empty when the intraday bars are unavailable."""
+    try:
+        return settlements(_yf_intraday("SI=F"))
+    except Exception as e:  # noqa: BLE001
+        log.warning("白銀結算價取得失敗，沿用日線收盤: %s", e)
+        return pd.Series(dtype=float)
+
+
 # ══════════════════════════════════════════════════════════════
 # 🔴 白銀期貨即時報價
 # ══════════════════════════════════════════════════════════════

@@ -184,6 +184,34 @@ def _realized_vol(prices: np.ndarray, n: int) -> np.ndarray:
     return out
 
 
+SETTLE_TOLERANCE = 0.002      # smaller gaps are rounding between the last trade and the official settlement
+
+
+def apply_settlement(si: pd.DataFrame, settles: pd.Series, days: int = 2) -> pd.DataFrame:
+    """Put real settlements at the end of the SI=F daily series.
+
+    Yahoo's newest daily bar holds the live after-hours price (of the active contract) until the next day,
+    while older bars are settlements of the expiring contract at another level. The last ``days`` settled
+    days are therefore rebuilt from the previous close and the active contract's settlement-to-settlement
+    move, and days that have not settled yet are dropped. Without settlements the series is unchanged."""
+    if settles is None or len(settles) < 2:
+        return si
+    out = si[~si.index.duplicated(keep="last")].sort_index().copy()
+    s = settles.sort_index()
+    for d in s.index[1:][-days:]:
+        prev = s.index[s.index.get_loc(d) - 1]
+        before = out.index[out.index < d]
+        if not len(before) or before[-1] != prev:
+            continue      # a day is missing in between: keep what Yahoo has
+        value = float(out.at[prev, "close"]) * float(s[d]) / float(s[prev])
+        if d not in out.index:
+            out.loc[d, ["close", "volume"]] = [value, float(out.at[prev, "volume"])]
+            out = out.sort_index()
+        elif abs(value / float(out.at[d, "close"]) - 1) > SETTLE_TOLERANCE:
+            out.at[d, "close"] = value
+    return out[out.index <= s.index[-1]]
+
+
 def build_frame(hist: dict[str, pd.DataFrame], cot: AuxResult, tips: AuxResult, fg: AuxResult,
                 st: AuxResult, gt: AuxResult) -> pd.DataFrame:
     si = hist["SI=F"]
@@ -294,6 +322,8 @@ def load_market(progress: Callable[[str, str], None] | None = None) -> MarketDat
                 status.append(SourceStatus(config.SYMBOLS[s], "無", False, "以固定值補位"))
         if "SI=F" not in hist:
             raise MarketDataError("無法取得白銀期貨（SI=F）真實歷史價格（Yahoo 與 Stooq 均失敗，且無快取）")
+        if hsrc.get("SI=F") == "Yahoo Finance":
+            hist["SI=F"] = apply_settlement(hist["SI=F"], sources.fetch_silver_settlements())
         say("history", f"白銀期貨歷史 {len(hist['SI=F'])} 筆")
 
         aux = {"COT 籌碼": f_cot, "TIPS 實質利率": f_tips, "Fear & Greed": f_fg,
