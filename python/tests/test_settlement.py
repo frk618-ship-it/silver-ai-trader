@@ -28,6 +28,13 @@ def test_a_session_before_its_settlement_is_left_out():
     assert s.index[-1] == pd.Timestamp("2026-12-21")
 
 
+def test_a_half_day_counts_once_it_is_over():
+    b = bars(ROWS[:3] + [("2026-12-24 13:04", 42.685)])
+    assert settlements(b, now=pd.Timestamp("2026-12-24 13:10", tz="America/New_York")).index[-1] == pd.Timestamp("2026-12-21")
+    s = settlements(b, now=pd.Timestamp("2026-12-24 18:28", tz="America/New_York"))
+    assert (s.index[-1], s.iloc[-1]) == (pd.Timestamp("2026-12-24"), 42.685)
+
+
 def test_live_bar_is_replaced_on_the_level_of_the_daily_series():
     s = settlements(bars(ROWS))
     out = apply_settlement(daily([("2026-12-18", 42.746), ("2026-12-21", 41.925), ("2026-12-22", 41.835)]), s)
